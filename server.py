@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -16,11 +18,12 @@ from schemas import (
     CommitResponse,
     DraftResponse,
     Sha256,
-    Timestamp,
+    StageResponse,
     VerifyResponse,
     VideoMetadata,
 )
 from video_index import get_metadata, search_index
+from sandbox.jobs import stage, verify_job
 
 Query = Annotated[str, Field(strict=True, min_length=1, max_length=500)]
 Title = Annotated[str, Field(strict=True, min_length=1, max_length=200)]
@@ -60,9 +63,15 @@ def get_video_metadata(asset_id: AssetId) -> VideoMetadata | None:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-def verify_and_redact(asset_id: AssetId, start_pts: Timestamp, end_pts: Timestamp) -> VerifyResponse:
-    """Verify and redact a candidate window once the sandbox is configured."""
-    raise ValueError("Sandbox verification is unavailable in the Scout stage.")
+async def stage_clip_to_sandbox(query: Query) -> StageResponse:
+    """Stage hash-checked candidates for one investigation, ranked by the Scout."""
+    return await asyncio.to_thread(stage, query, db_path)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+async def verify_and_redact(job_id: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]) -> VerifyResponse:
+    """Verify the staged windows and try the next camera on source failure."""
+    return await asyncio.to_thread(verify_job, job_id, db_path)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))

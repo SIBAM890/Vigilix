@@ -40,6 +40,13 @@ class VideoMetadata(BaseModel):
     has_audio: bool
 
 
+class StageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    job_id: str
+    candidates: list[CandidateWindow] = Field(max_length=3)
+
+
 class VerifyResponse(BaseModel):
     """Result of decoding and QA verification for a video evidence window."""
 
@@ -50,10 +57,22 @@ class VerifyResponse(BaseModel):
         ..., description="Decode outcome."
     )
     source_pts: Optional[float] = Field(default=None, ge=0.0, description="Verified source PTS in seconds.")
-    qa_status: Literal["QA_PASSED", "QA_FAILED", "PASSED", "FAILED", "PENDING"] = Field(
+    qa_status: Literal["QA_PASSED", "QA_FAILED", "BLOCKED_REDACTION", "INCONCLUSIVE", "PASSED", "FAILED", "PENDING"] = Field(
         ..., description="Quality assurance outcome."
     )
-    derivative_sha256: Optional[str] = Field(
+    asset_id: AssetId | None = None
+    end_pts: Timestamp | None = None
+    frames_checked: int = Field(default=0, ge=0)
+    face_regions: int = Field(default=0, ge=0)
+    has_audio: bool | None = None
+    contact_sheet: str | None = None
+    keyframe: str | None = None
+    skipped_assets: list[AssetId] = Field(default_factory=list, max_length=3)
+    source_failures: dict[AssetId, Literal["MISSING", "HASH_MISMATCH", "DECODE_FAILED"]] = Field(
+        default_factory=dict, max_length=3
+    )
+    warnings: list[str] = Field(default_factory=list)
+    derivative_sha256: Optional[Sha256] = Field(
         default=None,
         description="SHA-256 digest of the extracted derivative clip, if produced.",
     )

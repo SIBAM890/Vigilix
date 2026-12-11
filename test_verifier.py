@@ -1,0 +1,124 @@
+"""Verifier integration tests using generated media and private temporary storage."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from mcp.shared.memory import create_connected_server_and_client_session
+
+import server
+from database import init_db
+from sandbox import verify_and_redact as worker
+from sandbox.daytona_runner import backend, run_candidate
+from video_index import file_sha256, index_video
+
+
+class BackendTests(unittest.TestCase):
+    def test_daytona_failure_deletes_sandbox_and_never_falls_back(self):
+        sdk = MagicMock()
+        client = sdk.Daytona.return_value
+        box = client.create.return_value
+        box.process.exec.return_value.exit_code = 1
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"daytona": sdk}), patch.dict(
+            os.environ, {"DAYTONA_API_KEY": "test", "DAYTONA_SNAPSHOT": "media", "VIGILIX_OFFLINE_TEST": "1"}
+        ), patch("sandbox.daytona_runner.subprocess.run") as local:
+            root = Path(temp)
+            source = root / "source.bin"
+            source.write_bytes(b"synthetic")
+            with self.assertRaisesRegex(RuntimeError, "Daytona media worker failed"):
+                run_candidate(source, {}, root / "output", "job")
+            self.assertEqual(box.fs.upload_file.call_count, 3)
+            box.process.exec.assert_called_once_with("python3 worker.py", cwd="/tmp/sightclip", timeout=240)
+            client.delete.assert_called_once_with(box)
+            local.assert_not_called()
+
+    def test_local_execution_requires_explicit_flag_and_absent_key(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "Configure Daytona"):
+                backend()
+            os.environ["VIGILIX_OFFLINE_TEST"] = "1"
+            self.assertEqual(backend(), "offline")
+            os.environ["DAYTONA_API_KEY"] = "test"
+            with self.assertRaisesRegex(ValueError, "DAYTONA_SNAPSHOT"):
+                backend()
+
+
+@unittest.skipUnless(shutil.which("ffprobe") and shutil.which("ffmpeg"), "requires FFmpeg")
+class VerifierTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / "vigilix.db"
+        init_db(self.db)
+        for context in (patch.object(server, "db_path", self.db),
+                        patch.dict(os.environ, {"DAYTONA_API_KEY": "", "VIGILIX_OFFLINE_TEST": "1"})):
+            context.start()
+            self.addCleanup(context.stop)
+        self.source = self.root / "synthetic.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=80x60:r=5:d=12",
+                        "-vf", "setpts=PTS+2/TB", "-fps_mode", "passthrough", "-c:v", "mpeg4",
+                        str(self.source)], check=True, timeout=30)
+        index_video("cam_b", self.source, "loading dock", db_path=self.db)
+
+    async def test_mcp_same_job_fallback_verified_hash_silent_warning_and_replay(self):
+        other = self.root / "alternate.mp4"
+        shutil.copyfile(self.source, other)
+        index_video("cam_a", other, "loading dock", db_path=self.db)
+        other.write_bytes(b"damaged after indexing")
+        async with create_connected_server_and_client_session(server.mcp) as session:
+            stage = await session.call_tool("stage_clip_to_sandbox", {"query": "loading dock"})
+            self.assertFalse(stage.isError, stage.content)
+            job = stage.structuredContent["job_id"]
+            answer = await session.call_tool("verify_and_redact", {"job_id": job})
+            self.assertFalse(answer.isError, answer.content)
+            result = answer.structuredContent
+            self.assertEqual(result["job_id"], job)
+            self.assertEqual(result["skipped_assets"], ["cam_a"])
+            self.assertEqual(result["source_failures"], {"cam_a": "HASH_MISMATCH"})
+            self.assertEqual(result["asset_id"], "cam_b")
+            self.assertEqual(result["qa_status"], "QA_PASSED")
+            self.assertEqual(result["source_pts"], 2.0)
+            self.assertEqual(result["warnings"], ["Audio unavailable — visual-only verification used"])
+            self.assertTrue(Path(result["keyframe"]).is_file())
+            self.assertEqual(result["derivative_sha256"], file_sha256(Path(result["sandbox_path"])))
+            replay = await session.call_tool("verify_and_redact", {"job_id": job})
+            self.assertEqual(replay.structuredContent, result)
+            Path(result["sandbox_path"]).write_bytes(b"changed")
+            tampered = await session.call_tool("verify_and_redact", {"job_id": job})
+            self.assertTrue(tampered.isError)
+
+    async def test_low_score_returns_only_contact_sheet(self):
+        job = await server.stage_clip_to_sandbox("loading forklift")
+        result = await server.verify_and_redact(job.job_id)
+        self.assertEqual(result.qa_status, "INCONCLUSIVE")
+        self.assertIsNone(result.derivative_sha256)
+        self.assertIsNone(result.sandbox_path)
+        self.assertTrue(Path(result.contact_sheet).is_file())
+
+    def test_worker_rejects_undecodable_bytes_even_when_the_hash_matches(self):
+        corrupt = self.root / "corrupt.bin"
+        corrupt.write_bytes(b"invalid container")
+        result = run_candidate(corrupt, {"source_sha256": file_sha256(corrupt)},
+                               self.root / "output", "test")
+        self.assertEqual(result.decode_status, "CORRUPT")
+        self.assertFalse((self.root / "output").exists())
+
+    def test_residual_detection_blocks_release(self):
+        shutil.copyfile(self.source, self.root / "source.bin")
+        previous = Path.cwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous)
+        def disagree(detector, frame, neighbors):
+            return [(5, 5, 22, 22)] if neighbors == 2 else []
+        with patch.object(worker, "faces", side_effect=disagree):
+            result = worker.verify(dict(source_sha256=file_sha256(self.source), start_pts=2.0,
+                                        end_pts=13.8, score=1.0))
+        self.assertEqual(result["qa_status"], "BLOCKED_REDACTION")
+        self.assertNotIn("derivative_sha256", result)
+        self.assertTrue(Path("contact.png").is_file())
