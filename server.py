@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-
+import json
+from contextlib import closing
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -11,7 +12,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import Tool, ToolAnnotations
 from pydantic import Field
 
-from database import DEFAULT_DB_PATH, init_db
+from database import DEFAULT_DB_PATH, get_connection, init_db
+from gateway import AuthorizationGateway
 from schemas import (
     AssetId,
     CandidateWindow,
@@ -74,10 +76,34 @@ async def verify_and_redact(job_id: Annotated[str, Field(strict=True, pattern=r"
     return await asyncio.to_thread(verify_job, job_id, db_path)
 
 
+def _find_verified_job_id(evidence_hash: Sha256) -> str | None:
+    """Return the job_id of a QA_PASSED verification whose derivative matches evidence_hash."""
+    with closing(get_connection(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT job_id, result FROM verification_jobs WHERE result IS NOT NULL;"
+        ).fetchall()
+    for row in rows:
+        try:
+            parsed = json.loads(row["result"])
+        except json.JSONDecodeError:
+            continue
+        if parsed.get("qa_status") == "QA_PASSED" and parsed.get("derivative_sha256") == evidence_hash:
+            return str(row["job_id"])
+    return None
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
 def propose_ticket(title: Title, severity: Identifier, evidence_hash: Sha256) -> DraftResponse:
     """Draft a ticket when sandbox QA evidence is available."""
-    raise ValueError("Ticket drafting requires QA-verified sandbox evidence.")
+    verified_job_id = _find_verified_job_id(evidence_hash)
+    if verified_job_id is None:
+        raise ValueError("Ticket drafting requires QA-verified sandbox evidence.")
+    gateway = AuthorizationGateway(db_path)
+    return gateway.propose_action(
+        job_id=verified_job_id,
+        tool_name="commit_ticket",
+        args_dict={"title": title, "severity": severity, "evidence_hash": evidence_hash},
+    )
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
@@ -89,7 +115,12 @@ def commit_ticket(
     evidence_hash: Sha256,
 ) -> CommitResponse:
     """Commit a human-approved incident ticket backed by sandbox QA evidence."""
-    return CommitResponse(status="FAILED", message="Ticket execution requires QA-verified sandbox evidence.")
+    gateway = AuthorizationGateway(db_path)
+    return gateway.commit_action(
+        draft_id,
+        args_hash,
+        {"title": title, "severity": severity, "evidence_hash": evidence_hash},
+    )
 
 
 def run_server(transport: Literal["sse", "streamable-http"] = "sse") -> None:
@@ -100,4 +131,3 @@ def run_server(transport: Literal["sse", "streamable-http"] = "sse") -> None:
 
 if __name__ == "__main__":
     run_server()
-
