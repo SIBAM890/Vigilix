@@ -71,7 +71,8 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({tool.name: (tool.annotations.readOnlyHint, tool.annotations.destructiveHint)
                               for tool in tools}, {
                 "search_moments": (True, False), "get_video_metadata": (True, False),
-                "verify_and_redact": (False, False), "propose_ticket": (False, False),
+                "stage_clip_to_sandbox": (False, False), "verify_and_redact": (False, False),
+                "propose_ticket": (False, False),
                 "commit_ticket": (False, True),
             })
             self.assertTrue(all(tool.inputSchema.get("additionalProperties") is False for tool in tools))
@@ -81,10 +82,10 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(extra_argument.isError)
 
             verify = await session.call_tool("verify_and_redact", {
-                "asset_id": "cam_01", "start_pts": 2.2, "end_pts": 14.1,
+                "job_id": "0" * 32,
             })
             self.assertTrue(verify.isError)
-            self.assertIn("Sandbox verification is unavailable", verify.content[0].text)
+            self.assertIn("Unknown staged verification job", verify.content[0].text)
 
             ticket_args = {"title": "Synthetic near miss", "severity": "HIGH", "evidence_hash": "a" * 64}
             proposed = await session.call_tool("propose_ticket", ticket_args)

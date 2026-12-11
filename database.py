@@ -73,6 +73,15 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS verification_jobs (
+                    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
+                    manifest TEXT NOT NULL,
+                    result TEXT
+                );
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS drafts (
                     draft_id TEXT PRIMARY KEY,
                     job_id TEXT NOT NULL,
