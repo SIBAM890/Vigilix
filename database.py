@@ -1,0 +1,93 @@
+"""SQLite (WAL mode) persistence layer for Vigilix."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+DEFAULT_DB_PATH = Path("vigilix.db")
+
+
+def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    """Open a SQLite connection configured with WAL mode and row factory."""
+    conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Context manager for an explicit IMMEDIATE transaction."""
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        yield conn
+        conn.execute("COMMIT;")
+    except Exception:
+        conn.execute("ROLLBACK;")
+        raise
+
+
+def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    """Initialize WAL mode and create the core Vigilix tables if they do not exist."""
+    conn = get_connection(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    state TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS drafts (
+                    draft_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    canonical_args_json TEXT NOT NULL,
+                    args_hash TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL UNIQUE
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL
+                );
+                """
+            )
+    finally:
+        conn.close()
+
+
+def upsert_job(job_id: str, state: str, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    """Insert or update a job's state in the jobs table."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = get_connection(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                """
+                INSERT INTO jobs (job_id, state, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET state = excluded.state;
+                """,
+                (job_id, state, now_iso),
+            )
+    finally:
+        conn.close()
+

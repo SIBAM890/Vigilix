@@ -1,0 +1,14 @@
+{
+  "name": "Vigilix",
+  "description": "Evidence-first video incident agent",
+  "mcp_servers": [
+    {
+      "name": "vigilix-video-infra",
+      "url": "http://127.0.0.1:8000/sse",
+      "require_approval_for_tools": [
+        "commit_ticket"
+      ]
+    }
+  ]
+}
+
