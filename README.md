@@ -1,37 +1,38 @@
-# Vigilix — Evidence-First Video Incident Agent
+# Vigilix
 
-**Track:** Web2 — Agentic AI & Automation (TrueForge)
-
-Vigilix is an evidence-first video incident response agent built for the Code Relay 5.0 hackathon. It pairs a **FastMCP** tool server with a **SQLite (WAL mode)** state machine and a **hash-bound Propose → Commit Authorization Gateway** so that AI agents can search and verify video evidence autonomously while never executing irreversible actions (like filing incident tickets) without explicit human approval.
+Vigilix is an evidence-first incident investigation agent for the Code Relay 5.0 TrueForge track. SightClip is its reusable video infrastructure. Step 1 implements the Scout stage for synthetic and open-source video.
 
 ## Architecture
 
-1. **FastMCP Server (`server.py`)**: Exposes investigation tools (`search_moments`, `verify_and_redact`, `propose_ticket`, and `commit_ticket`) over SSE (`http://127.0.0.1:8000/sse`) for TrueForge integration, with `commit_ticket` marked `destructiveHint: True`.
-2. **Propose → Commit Authorization Gateway (`gateway.py`)**:
-   - `propose_action`: Canonicalizes action arguments, computes a SHA-256 `args_hash`, and persists a `PROPOSED` draft in SQLite with a deterministic `idempotency_key`.
-   - `commit_action`: Verifies that the draft exists, is in `PROPOSED` state, and that both `submitted_args_hash` and `explicit_args` match the stored SHA-256 digest before atomically creating the ticket and marking the draft `EXECUTED`.
-3. **SQLite WAL State Machine (`database.py` & `schemas.py`)**: Enforces strict Pydantic v2 schemas (`CandidateWindow`, `VerifyResponse`, `DraftResponse`, `CommitResponse`) and ACID persistence across `jobs`, `drafts`, and `tickets` tables with `UNIQUE` idempotency keys.
-4. **Agent Playbook (`skills/SKILL.md` & `trueforge_config.json`)**: Enforces evidence-first investigation rules, corrupt-stream fallback handling, and strict Propose → Commit sequencing.
+- `server.py` publishes SightClip's FastMCP search and metadata tools. Both advertise `readOnlyHint=True` and `destructiveHint=False`. The existing verification and ticket tools advertise their write and approval hints and block calls that require sandbox evidence.
+- `video_index.py` indexes operator-labeled windows from local video. A fixed `ffprobe` command reads frame presentation timestamps and checks for an audio stream. Each indexed window starts and ends on actual frame timestamps. [ffprobe documentation](https://ffmpeg.org/ffprobe.html)
+- `database.py` creates the `videos` and `video_windows` tables in the same SQLite WAL database as jobs, drafts, and tickets. Local source paths stay in SQLite. The Scout returns at most three candidates from distinct assets and compact source metadata.
+- `schemas.py` defines the MCP models. `gateway.py` retains the hash-bound Propose → Commit transaction and unique SQLite idempotency keys. The MCP ticket tools require QA-verified evidence before this transaction is available through the server.
+- `skills/SKILL.md` describes the investigation workflow and the Scout handoff. `trueforge_config.json` selects Streamable HTTP and lists `commit_ticket` for human approval.
 
-## How to Run
+## Run Scout locally
 
-1. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. Initialize the database and start the FastMCP SSE server:
-   ```bash
-   python run_demo.py
-   ```
-3. Connect TrueForge to:
-   ```text
-   http://127.0.0.1:8000/sse
-   ```
-   (Configuration is provided in `trueforge_config.json`.)
+Run these commands from the repository directory with Python 3.10 or later and FFmpeg and `ffprobe` on `PATH`.
 
-## Security
+```sh
+python -m pip install -r requirements.txt
+ffmpeg -f lavfi -i "color=black:s=320x240:r=10:d=14" -c:v mpeg4 cam_01.mp4
+python video_index.py cam_01 cam_01.mp4 "synthetic loading dock sample"
+python run_demo.py --transport streamable-http
+```
 
-Vigilix uses a **hash-bound approval gate** (`AuthorizationGateway`):
-- Irreversible actions (`commit_ticket`) are flagged for human approval in both FastMCP (`destructiveHint: True`) and `trueforge_config.json` (`require_approval_for_tools`).
-- Any mismatch between the approved `args_hash`, `explicit_args`, and the stored canonical draft hash triggers a `SECURITY ALERT` and blocks execution.
-- Database-level `UNIQUE` idempotency keys prevent duplicate ticket creation on retries.
+The sample is a silent synthetic clip with an operator-supplied label. To label a later window in a longer video, repeat `video_index.py` with the same asset ID and `--from-second 30`. This selects the first available frame at or after 30 seconds. Ends are selected from the available frame timestamps within 12 seconds of the start. Use a different asset ID for different source bytes.
+
+In TrueForge, use the connector URL `http://127.0.0.1:8000/mcp` and the approval settings in `trueforge_config.json`. For clients using the existing SSE endpoint, run `python run_demo.py` and use `http://127.0.0.1:8000/sse`.
+
+Call `search_moments` with a query such as `loading dock`. Results contain `asset_id`, `start_s`, `end_s`, `score`, and `warnings`. The score is the fraction of distinct query terms found in the operator's label. Below `0.75`, the result carries `LOW_CONFIDENCE`. A source with no audio stream carries `AUDIO_UNAVAILABLE`. Use `get_video_metadata` for the source hash and first and last frame timestamps.
+
+## Tests and current scope
+
+```sh
+python -m unittest -v test_phase2
+```
+
+The suite exercises the Scout contract through an MCP client session, checks approval hints, and ensures ticket calls are blocked without QA evidence. With FFmpeg and `ffprobe` on `PATH`, it also generates a silent video to check real PTS and rejection of a corrupt input.
+
+Step 1 covers indexed label search. Automated incident recognition, Daytona verification and redaction QA, SOP and memory lookup, and evidence-backed ticket execution are follow-on stages. The full failure drills cover same-job camera fallback, contact sheets for blocked evidence, and ticket recovery after adapter failure or repeated commits.

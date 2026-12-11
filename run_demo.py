@@ -1,14 +1,16 @@
-"""Demo launcher for Vigilix: initializes SQLite WAL DB and starts FastMCP SSE server."""
+"""Start the Vigilix FastMCP demo server."""
 
 from __future__ import annotations
 
-import database
+import argparse
+
 import server
 
 
 def main() -> None:
-    database.init_db()
-    server.run_server()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transport", choices=("sse", "streamable-http"), default="sse")
+    server.run_server(parser.parse_args().transport)
 
 
 if __name__ == "__main__":

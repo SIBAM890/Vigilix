@@ -2,120 +2,91 @@
 
 from __future__ import annotations
 
-import hashlib
-import logging
+from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import Tool, ToolAnnotations
+from pydantic import Field
 
-from gateway import AuthorizationGateway
-from schemas import CandidateWindow, CommitResponse, DraftResponse, VerifyResponse
+from database import DEFAULT_DB_PATH, init_db
+from schemas import (
+    AssetId,
+    CandidateWindow,
+    CommitResponse,
+    DraftResponse,
+    Sha256,
+    Timestamp,
+    VerifyResponse,
+    VideoMetadata,
+)
+from video_index import get_metadata, search_index
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("vigilix.server")
-
-mcp = FastMCP("Vigilix", host="127.0.0.1", port=8000)
-gateway = AuthorizationGateway()
-
-INJECT_CORRUPT_FAILURE = False
-
-
-@mcp.tool()
-def search_moments(query: str) -> list[CandidateWindow]:
-    """Search indexed video streams for candidate incident windows matching a query."""
-    logger.info("search_moments called with query=%r", query)
-    return [
-        CandidateWindow(
-            asset_id="cam_01",
-            start_pts=10.0,
-            end_pts=25.0,
-            retrieval_score=0.95,
-        ),
-        CandidateWindow(
-            asset_id="cam_02",
-            start_pts=42.5,
-            end_pts=58.0,
-            retrieval_score=0.87,
-        ),
-        CandidateWindow(
-            asset_id="cam_04",
-            start_pts=120.0,
-            end_pts=135.5,
-            retrieval_score=0.79,
-        ),
-    ]
+Query = Annotated[str, Field(strict=True, min_length=1, max_length=500)]
+Title = Annotated[str, Field(strict=True, min_length=1, max_length=200)]
+Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=64)]
 
 
-@mcp.tool()
-def verify_and_redact(asset_id: str, start_pts: float, end_pts: float) -> VerifyResponse:
-    """Decode, verify, and redact a candidate video window in the sandbox."""
-    logger.info(
-        "verify_and_redact called: asset_id=%s, start_pts=%.2f, end_pts=%.2f",
-        asset_id,
-        start_pts,
-        end_pts,
-    )
-    job_id = f"job_{asset_id}_{int(start_pts)}_{int(end_pts)}"
+class SightClipMCP(FastMCP):
+    """Reject undeclared arguments before FastMCP processes the tool call."""
 
-    if INJECT_CORRUPT_FAILURE and asset_id == "cam_01":
-        return VerifyResponse(
-            job_id=job_id,
-            decode_status="CORRUPT",
-            source_pts=None,
-            qa_status="QA_FAILED",
-            derivative_sha256=None,
-            sandbox_path=None,
-            error_message="ffprobe: invalid data found",
-        )
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema = {**tool.inputSchema, "additionalProperties": False}
+        return tools
 
-    dummy_sha256 = hashlib.sha256(f"{asset_id}:{start_pts}:{end_pts}".encode("utf-8")).hexdigest()
-    return VerifyResponse(
-        job_id=job_id,
-        decode_status="VALID",
-        source_pts=start_pts,
-        qa_status="QA_PASSED",
-        derivative_sha256=dummy_sha256,
-        sandbox_path=f"/sandbox/redacted/{job_id}.mp4",
-        error_message=None,
-    )
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        tool = next((item for item in await self.list_tools() if item.name == name), None)
+        if tool and arguments.keys() - tool.inputSchema["properties"].keys():
+            raise ToolError("The tool call contains undeclared arguments.")
+        return await super().call_tool(name, arguments)
 
 
-@mcp.tool()
-def propose_ticket(title: str, severity: str, evidence_hash: str) -> DraftResponse:
-    """Propose an incident ticket for human approval via the AuthorizationGateway."""
-    job_id = "job_test_123"
-    args_dict = {
-        "title": title,
-        "severity": severity,
-        "evidence_hash": evidence_hash,
-    }
-    return gateway.propose_action(
-        job_id=job_id,
-        tool_name="commit_ticket",
-        args_dict=args_dict,
-    )
+mcp = SightClipMCP("Vigilix", host="127.0.0.1", port=8000, streamable_http_path="/mcp")
+db_path = DEFAULT_DB_PATH
 
 
-@mcp.tool(annotations={"destructiveHint": True})
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+def search_moments(query: Query) -> list[CandidateWindow]:
+    """Find up to three indexed candidate windows from distinct video assets."""
+    return search_index(query, db_path)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+def get_video_metadata(asset_id: AssetId) -> VideoMetadata | None:
+    """Return the source hash, frame PTS bounds, and audio presence for an indexed asset."""
+    return get_metadata(asset_id, db_path)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+def verify_and_redact(asset_id: AssetId, start_pts: Timestamp, end_pts: Timestamp) -> VerifyResponse:
+    """Verify and redact a candidate window once the sandbox is configured."""
+    raise ValueError("Sandbox verification is unavailable in the Scout stage.")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+def propose_ticket(title: Title, severity: Identifier, evidence_hash: Sha256) -> DraftResponse:
+    """Draft a ticket when sandbox QA evidence is available."""
+    raise ValueError("Ticket drafting requires QA-verified sandbox evidence.")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
 def commit_ticket(
-    draft_id: str,
-    args_hash: str,
-    title: str,
-    severity: str,
-    evidence_hash: str,
+    draft_id: Identifier,
+    args_hash: Sha256,
+    title: Title,
+    severity: Identifier,
+    evidence_hash: Sha256,
 ) -> CommitResponse:
-    """Commit an approved incident ticket draft. Requires human approval."""
-    args_dict = {
-        "title": title,
-        "severity": severity,
-        "evidence_hash": evidence_hash,
-    }
-    return gateway.commit_action(draft_id, args_hash, args_dict)
+    """Commit a human-approved incident ticket backed by sandbox QA evidence."""
+    return CommitResponse(status="FAILED", message="Ticket execution requires QA-verified sandbox evidence.")
 
 
-def run_server() -> None:
-    """Start the Vigilix FastMCP server over SSE."""
-    print("Starting Vigilix FastMCP Server on port 8000...")
-    mcp.run(transport="sse")
+def run_server(transport: Literal["sse", "streamable-http"] = "sse") -> None:
+    """Start the Vigilix FastMCP server on the selected HTTP transport."""
+    init_db(db_path)
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":

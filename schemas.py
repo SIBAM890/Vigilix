@@ -1,20 +1,25 @@
-"""Pydantic schemas for Vigilix Phase 1."""
+"""Pydantic schemas for Vigilix MCP tools."""
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+AssetId = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+Timestamp = Annotated[float, Field(strict=True, ge=0.0, allow_inf_nan=False)]
+Sha256 = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
 
 
 class CandidateWindow(BaseModel):
     """A candidate video segment retrieved for verification."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, validate_by_name=True, serialize_by_alias=True)
 
-    asset_id: str = Field(..., min_length=1, description="Identifier of the source video asset.")
-    start_pts: float = Field(..., ge=0.0, description="Segment start presentation timestamp (seconds).")
-    end_pts: float = Field(..., ge=0.0, description="Segment end presentation timestamp (seconds).")
-    retrieval_score: float = Field(..., ge=0.0, le=1.0, description="Similarity/relevance score in [0.0, 1.0].")
+    asset_id: AssetId
+    start_pts: Timestamp = Field(alias="start_s")
+    end_pts: Timestamp = Field(alias="end_s")
+    retrieval_score: float = Field(ge=0.0, le=1.0, alias="score")
+    warnings: list[Literal["AUDIO_UNAVAILABLE", "LOW_CONFIDENCE", "SHORT_WINDOW"]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_pts_order(self) -> "CandidateWindow":
@@ -23,10 +28,22 @@ class CandidateWindow(BaseModel):
         return self
 
 
+class VideoMetadata(BaseModel):
+    """Compact source metadata. The local source path stays in SQLite."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    asset_id: AssetId
+    source_sha256: Sha256
+    first_pts: Timestamp
+    last_pts: Timestamp
+    has_audio: bool
+
+
 class VerifyResponse(BaseModel):
     """Result of decoding and QA verification for a video evidence window."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     job_id: str = Field(..., min_length=1, description="Unique identifier for the verification job.")
     decode_status: Literal["VALID", "CORRUPT", "OK", "FAILED", "PENDING"] = Field(
@@ -53,10 +70,10 @@ class VerifyResponse(BaseModel):
 class DraftResponse(BaseModel):
     """Response returned when an irreversible action is proposed for approval."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     draft_id: str = Field(..., min_length=1, description="Unique identifier of the proposed draft.")
-    args_hash: str = Field(..., min_length=64, max_length=64, description="SHA-256 hex digest of canonical args.")
+    args_hash: Sha256 = Field(description="SHA-256 hex digest of canonical args.")
     preview_text: str = Field(..., description="Human-readable summary of the proposed action.")
     status: Literal["PROPOSED", "EXECUTED", "REJECTED"] = Field(..., description="Current draft lifecycle status.")
 
@@ -64,7 +81,7 @@ class DraftResponse(BaseModel):
 class CommitResponse(BaseModel):
     """Response returned when a proposed action is committed and executed."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     status: Literal["EXECUTED", "FAILED"] = Field(..., description="Execution outcome.")
     ticket_id: Optional[str] = Field(default=None, description="Created ticket identifier, if executed.")

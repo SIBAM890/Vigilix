@@ -41,6 +41,29 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
         with transaction(conn):
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS videos (
+                    asset_id TEXT PRIMARY KEY,
+                    source_path TEXT NOT NULL,
+                    source_sha256 TEXT NOT NULL,
+                    first_pts REAL NOT NULL,
+                    last_pts REAL NOT NULL,
+                    has_audio INTEGER NOT NULL CHECK (has_audio IN (0, 1))
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS video_windows (
+                    asset_id TEXT NOT NULL REFERENCES videos(asset_id),
+                    start_pts REAL NOT NULL,
+                    end_pts REAL NOT NULL CHECK (end_pts > start_pts),
+                    search_text TEXT NOT NULL,
+                    PRIMARY KEY (asset_id, start_pts)
+                );
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS jobs (
                     job_id TEXT PRIMARY KEY,
                     state TEXT NOT NULL,
