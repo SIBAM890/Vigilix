@@ -14,15 +14,21 @@ from pydantic import Field
 
 from database import DEFAULT_DB_PATH, get_connection, init_db
 from gateway import AuthorizationGateway
+from policy_review import read_memory, read_sop, review_job
 from schemas import (
     AssetId,
+    CameraMemory,
     CandidateWindow,
     CommitResponse,
     DraftResponse,
+    JobId,
+    PolicyReview,
     Sha256,
+    SopVersion,
     StageResponse,
     VerifyResponse,
     VideoMetadata,
+    WarehouseSOP,
 )
 from video_index import get_metadata, search_index
 from sandbox.jobs import stage, verify_job
@@ -71,7 +77,7 @@ async def stage_clip_to_sandbox(query: Query) -> StageResponse:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-async def verify_and_redact(job_id: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]) -> VerifyResponse:
+async def verify_and_redact(job_id: JobId) -> VerifyResponse:
     """Verify the staged windows and try the next camera on source failure."""
     return await asyncio.to_thread(verify_job, job_id, db_path)
 
@@ -90,6 +96,24 @@ def _find_verified_job_id(evidence_hash: Sha256) -> str | None:
         if parsed.get("qa_status") == "QA_PASSED" and parsed.get("derivative_sha256") == evidence_hash:
             return str(row["job_id"])
     return None
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+def get_sop(version: SopVersion = 1) -> WarehouseSOP:
+    """Read an exact version of the synthetic warehouse safety procedure."""
+    return read_sop(version, db_path)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+def get_memory(asset_id: AssetId) -> CameraMemory:
+    """Read operator-curated advisory context for an asset."""
+    return read_memory(asset_id, db_path)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+async def review_evidence(job_id: JobId, sop_version: SopVersion = 1) -> PolicyReview:
+    """Recheck a verified derivative and return compact evidence, SOP and advisory memory."""
+    return await asyncio.to_thread(review_job, job_id, sop_version, db_path)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))

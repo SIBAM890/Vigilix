@@ -1,0 +1,18 @@
+{
+  "sop_id": "warehouse_safety",
+  "version": 1,
+  "scope": "Synthetic warehouse forklift and pedestrian incident review.",
+  "rules": [
+    {
+      "severity": "HIGH",
+      "requires": {"intersecting_paths": true, "evasive_action": true},
+      "observed_condition": "Reviewed evidence shows a forklift and a pedestrian on intersecting paths and either party takes evasive action to avoid contact."
+    },
+    {
+      "severity": "MEDIUM",
+      "requires": {"occupied_zone_entry": true, "evasive_action": false},
+      "observed_condition": "Reviewed evidence shows a moving forklift entering an occupied marked pedestrian zone without observed evasive action."
+    }
+  ],
+  "insufficient_evidence": "INCONCLUSIVE"
+}

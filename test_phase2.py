@@ -71,6 +71,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({tool.name: (tool.annotations.readOnlyHint, tool.annotations.destructiveHint)
                               for tool in tools}, {
                 "search_moments": (True, False), "get_video_metadata": (True, False),
+                "get_sop": (True, False), "get_memory": (True, False), "review_evidence": (True, False),
                 "stage_clip_to_sandbox": (False, False), "verify_and_redact": (False, False),
                 "propose_ticket": (False, False),
                 "commit_ticket": (False, True),

@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from schemas import WarehouseSOP
+
 DEFAULT_DB_PATH = Path("vigilix.db")
 
 
@@ -39,6 +41,29 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
     conn = get_connection(db_path)
     try:
         with transaction(conn):
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS sops (
+                    sop_id TEXT NOT NULL, version INTEGER NOT NULL, document TEXT NOT NULL,
+                    PRIMARY KEY (sop_id, version)
+                )
+            """)
+            sop_dir = Path(__file__).resolve().parent / "sops"
+            for path in sorted(sop_dir.glob("warehouse_safety_v*.json")):
+                sop = WarehouseSOP.model_validate_json(path.read_bytes())
+                if path.name != f"{sop.sop_id}_v{sop.version}.json":
+                    raise ValueError("SOP filename must match the document identity and version.")
+                document = sop.model_dump_json()
+                conn.execute("INSERT INTO sops VALUES (?, ?, ?) ON CONFLICT(sop_id, version) DO NOTHING",
+                             (sop.sop_id, sop.version, document))
+                installed = conn.execute("SELECT document FROM sops WHERE sop_id=? AND version=?",
+                                         (sop.sop_id, sop.version)).fetchone()
+                if installed["document"] != document:
+                    raise ValueError("Published SOP differs from the stored version. Publish a new version.")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS camera_memory (
+                    asset_id TEXT PRIMARY KEY, document TEXT NOT NULL
+                )
+            """)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS videos (
@@ -78,6 +103,14 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                     manifest TEXT NOT NULL,
                     result TEXT
                 );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS incident_observations (
+                    job_id TEXT PRIMARY KEY REFERENCES verification_jobs(job_id),
+                    document TEXT NOT NULL
+                )
                 """
             )
             conn.execute(

@@ -8,6 +8,69 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 AssetId = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 Timestamp = Annotated[float, Field(strict=True, ge=0.0, allow_inf_nan=False)]
 Sha256 = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
+JobId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]
+SopVersion = Annotated[int, Field(strict=True, ge=1)]
+
+
+class PolicyModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class SeverityRule(PolicyModel):
+    severity: Literal["HIGH", "MEDIUM"]
+    observed_condition: str = Field(min_length=1, max_length=240)
+    requires: dict[Literal["intersecting_paths", "evasive_action", "occupied_zone_entry"], bool] = Field(
+        min_length=1, max_length=3
+    )
+
+
+class WarehouseSOP(PolicyModel):
+    sop_id: Literal["warehouse_safety"]
+    version: SopVersion
+    scope: str = Field(min_length=1, max_length=160)
+    rules: list[SeverityRule] = Field(min_length=1, max_length=8)
+    insufficient_evidence: Literal["INCONCLUSIVE"]
+
+
+class ApprovedCase(PolicyModel):
+    ticket_id: AssetId
+    finding: Literal["FORKLIFT_NEAR_MISS", "OCCUPIED_ZONE_ENTRY", "ADJUDICATED_FALSE_POSITIVE"]
+
+
+class CameraMemory(PolicyModel):
+    asset_id: AssetId
+    advisory_only: Literal[True] = True
+    aliases: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=list, max_length=4)
+    verified_clock_offset_ms: int | None = None
+    false_positive_patterns: list[Literal["AFTERNOON_GLARE", "REFLECTION", "MOVING_SHADOW"]] = Field(
+        default_factory=list, max_length=3
+    )
+    approved_cases: list[ApprovedCase] = Field(default_factory=list, max_length=5)
+
+
+class IncidentObservation(PolicyModel):
+    job_id: JobId
+    derivative_sha256: Sha256
+    intersecting_paths: bool | None = None
+    evasive_action: bool | None = None
+    occupied_zone_entry: bool | None = None
+
+
+class PolicyReview(PolicyModel):
+    job_id: JobId
+    asset_id: AssetId
+    start_s: Timestamp
+    end_s: Timestamp
+    derivative_sha256: Sha256
+    frames_checked: int = Field(gt=0)
+    face_regions: int = Field(ge=0)
+    has_audio: bool
+    skipped_assets: list[AssetId] = Field(max_length=3)
+    sop: WarehouseSOP
+    memory: CameraMemory
+    observation: IncidentObservation | None
+    assessment: Literal["NEEDS_INCIDENT_OBSERVATION", "INCONCLUSIVE", "MATCHED_RULE"]
+    severity: Literal["HIGH", "MEDIUM"] | None
 
 
 class CandidateWindow(BaseModel):

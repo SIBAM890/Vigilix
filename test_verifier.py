@@ -89,9 +89,21 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["derivative_sha256"], file_sha256(Path(result["sandbox_path"])))
             replay = await session.call_tool("verify_and_redact", {"job_id": job})
             self.assertEqual(replay.structuredContent, result)
+            for tool, args in [("get_sop", {"version": 1}), ("get_memory", {"asset_id": "cam_b"})]:
+                lookup = await session.call_tool(tool, args)
+                self.assertFalse(lookup.isError, lookup.content)
+            review = await session.call_tool("review_evidence", {"job_id": job})
+            self.assertFalse(review.isError, review.content)
+            handoff = review.structuredContent
+            self.assertEqual(handoff["derivative_sha256"], result["derivative_sha256"])
+            self.assertEqual(handoff["assessment"], "NEEDS_INCIDENT_OBSERVATION")
+            self.assertEqual(handoff["skipped_assets"], ["cam_a"])
+            self.assertNotIn("sandbox_path", handoff)
             Path(result["sandbox_path"]).write_bytes(b"changed")
             tampered = await session.call_tool("verify_and_redact", {"job_id": job})
             self.assertTrue(tampered.isError)
+            rejected = await session.call_tool("review_evidence", {"job_id": job})
+            self.assertTrue(rejected.isError)
 
     async def test_low_score_returns_only_contact_sheet(self):
         job = await server.stage_clip_to_sandbox("loading forklift")
