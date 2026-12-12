@@ -16,7 +16,7 @@ Vigilix (engine: SightClip) turns a warehouse safety incident query into a verif
 
 ---
 
-## 🚨 The Problem
+## The Problem
 
 After a safety incident, someone has to dig through fragmented CCTV archives.
 
@@ -29,7 +29,7 @@ Vigilix is built around one rule: **the model never writes a timestamp, and it n
 
 ---
 
-## 🏗️ System Architecture
+## System Architecture
 
 ```mermaid
 flowchart LR
@@ -39,31 +39,31 @@ flowchart LR
   classDef store fill:#f3e5f5,stroke:#6a1b9a,color:#000000
   classDef sandbox fill:#ffebee,stroke:#c62828,color:#000000
 
-  H(["👤 Human operator"]):::human
+  H(["Human operator"]):::human
 
-  subgraph TF["🧠 TrueForge Agent Harness"]
+  subgraph TF["TrueForge Agent Harness"]
     direction TB
     Root["Root agent"]:::agent
-    Scout["🔎 Scout sub-agent"]:::agent
-    Verifier["🧪 Verifier sub-agent"]:::agent
-    Policy["📜 Policy Reviewer sub-agent"]:::agent
+    Scout["Scout sub-agent"]:::agent
+    Verifier["Verifier sub-agent"]:::agent
+    Policy["Policy Reviewer sub-agent"]:::agent
     Root --> Scout
     Root --> Verifier
     Root --> Policy
   end
 
-  GATE{{"🔒 Human Approval Gate<br/>Allow or Deny, once per call"}}:::human
+  GATE{{"Human Approval Gate<br/>Allow or Deny, once per call"}}:::human
 
-  subgraph MCP["⚙️ FastMCP Server - Video-Infra tools"]
+  subgraph MCP["FastMCP Server - Video-Infra tools"]
     direction TB
     Tools["search, stage, verify, propose, commit"]:::server
     Gateway["Authorization Gateway<br/>draft + args hash + idempotency key"]:::server
     Tools --- Gateway
   end
 
-  DB[("🗄️ SQLite - WAL mode<br/>index, SOPs, memory, jobs, drafts, audit")]:::store
+  DB[("SQLite - WAL mode<br/>index, SOPs, memory, jobs, drafts, audit")]:::store
 
-  subgraph SB["📦 Daytona Sandbox - no outbound network"]
+  subgraph SB["Daytona Sandbox - no outbound network"]
     direction TB
     FF["ffprobe + ffmpeg<br/>integrity and exact frames"]:::sandbox
     CV["OpenCV<br/>redaction + QA pass"]:::sandbox
@@ -89,18 +89,18 @@ flowchart LR
 
 ---
 
-## 🔄 Agent Workflow
+## Agent Workflow
 
 ```mermaid
 sequenceDiagram
   autonumber
-  actor Op as 👤 Operator
-  participant Scout as 🔎 Scout
-  participant Ver as 🧪 Verifier
-  participant SB as 📦 Sandbox
-  participant Pol as 📜 Policy Reviewer
-  participant MCP as ⚙️ MCP Server
-  participant Gate as 🔒 Approval Gate
+  actor Op as Operator
+  participant Scout as Scout
+  participant Ver as Verifier
+  participant SB as Sandbox
+  participant Pol as Policy Reviewer
+  participant MCP as MCP Server
+  participant Gate as Approval Gate
 
   Op->>Scout: Forklift near-miss, Dock 2, around 14:05
   Scout->>MCP: search_moments
@@ -153,18 +153,18 @@ flowchart TD
 
 ---
 
-## 🔒 The "Propose → Commit" Security Gateway
+## The "Propose → Commit" Security Gateway
 
 Consequential actions never run in one step.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Agent as 🤖 Agent
-  participant TF as 🧠 TrueForge
-  participant Human as 👤 Human
-  participant MCP as ⚙️ MCP Server
-  participant DB as 🗄️ SQLite
+  participant Agent as Agent
+  participant TF as TrueForge
+  participant Human as Human
+  participant MCP as MCP Server
+  participant DB as SQLite
 
   Agent->>MCP: propose_ticket(args)
   MCP->>DB: save immutable draft, args_hash, idempotency_key
@@ -194,7 +194,7 @@ sequenceDiagram
 
 ---
 
-## 🤖 The 6 Code Relay Patterns Used
+## The 6 Code Relay Patterns Used
 
 | Pattern | In Vigilix | Fails without it |
 | :--- | :--- | :--- |
@@ -232,7 +232,7 @@ If the process crashes during `WAITING_APPROVAL`, the job reloads from SQLite. I
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 - **Agent Orchestration:** TrueForge
 - **Backend / Tools:** Python 3.10+, FastMCP
@@ -243,7 +243,7 @@ If the process crashes during `WAITING_APPROVAL`, the job reloads from SQLite. I
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 **Prerequisites:** Python 3.10+, Node.js (for TrueForge), FFmpeg / `ffprobe` on `PATH`, and optionally Ollama. Copy `.env.example` to `.env` and add your own keys. Never commit `.env`.
 
@@ -264,7 +264,7 @@ Ask: *"Forklift near-miss, Dock 2, around 14:05."*
 
 ---
 
-## 📂 Repository Structure
+## Repository Structure
 
 ```text
 vigilix/
@@ -287,22 +287,20 @@ vigilix/
 
 ---
 
-## ✅ Project Status
+## Project Status
 
 | Capability | Status |
-| :--- | :---: |
-| FastMCP server with search and verification tools | ✅ |
-| Propose → commit gateway with hash check and idempotency | ✅ |
-| SQLite state machine and checkpoint resume | ✅ |
-| Sandbox pipeline (`ffprobe`, `ffmpeg`, OpenCV) | ✅ |
-| Redaction plus asymmetric QA pass | ✅ |
-| Live approval in the TrueForge UI | 🚧 |
-
-Legend: ✅ working and tested · 🚧 in progress / demo setup · 🗺️ planned.
+| :--- | :--- |
+| FastMCP server with search and verification tools | Done |
+| Propose → commit gateway with hash check and idempotency | Done |
+| SQLite state machine and checkpoint resume | Done |
+| Sandbox pipeline (`ffprobe`, `ffmpeg`, OpenCV) | Done |
+| Redaction plus asymmetric QA pass | Done |
+| Live approval in the TrueForge UI | In Progress |
 
 ---
 
-## ⚠️ Limitations and Honest Boundaries
+## Limitations and Honest Boundaries
 
 - **Probabilistic parts remain.** Search ranking and the vision model's interpretation are probabilistic. Only timestamps, hashes, integrity checks, and extraction are deterministic. The report keeps these signals separate.
 - **Redaction reduces risk, it does not guarantee anonymization.** A second, different detector flags misses and any uncertain frame blocks export. Plate redaction is best-effort.
@@ -313,13 +311,13 @@ Legend: ✅ working and tested · 🚧 in progress / demo setup · 🗺️ plann
 
 ---
 
-## 🎬 Demo
+## Demo
 
 - **Demo Video:** [Paste your YouTube/Drive link here]
 - **Team:** Sibam (Integration & Gateway), Pritam (Video Pipeline), Tanmay (Pitch), Suryansh (UI/UX)
 
 ---
 
-## 📜 License
+## License
 
 MIT License
