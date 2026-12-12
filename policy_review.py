@@ -63,7 +63,7 @@ def validate_verification_record(result: VerifyResponse, job_id: str) -> None:
             or not result.sandbox_path
             or not result.derivative_sha256 or result.has_audio is None):
         raise ValueError("Stored verification result is inconsistent with the job.")
-    if result.end_pts - result.source_pts < 10 or result.frames_checked < 100:
+    if round(result.end_pts - result.source_pts, 6) < 10 or result.frames_checked < 100:
         raise ValueError("QA evidence requires at least 10 seconds and 100 checked frames.")
 
 

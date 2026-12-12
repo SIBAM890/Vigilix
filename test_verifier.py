@@ -202,15 +202,26 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.qa_status, result.source_pts, result.end_pts), ("QA_PASSED", 11, 31))
 
     async def test_full_synthetic_investigation_through_approval_and_report(self):
+        # 16.4 - 6.4 is just under 10 in binary floating point.
+        source = self.root / "ten-second-window.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=80x60:r=5:d=10.2",
+             "-vf", "setpts=PTS+32", "-fps_mode", "passthrough", "-c:v", "mpeg4", str(source)],
+            check=True, timeout=30,
+        )
+        index_video("cam_boundary", source, "minimum window", db_path=self.db)
         async with create_connected_server_and_client_session(server.mcp) as session:
             async def call(tool, **args):
                 response = await session.call_tool(tool, args)
                 self.assertFalse(response.isError, response.content)
                 return response.structuredContent
 
-            found = await call("search_moments", query="loading dock")
-            self.assertEqual(found["result"][0]["asset_id"], "cam_b")
-            staged = await call("stage_clip_to_sandbox", query="loading dock")
+            found = await call("search_moments", query="minimum window")
+            candidate = found["result"][0]
+            self.assertEqual(candidate["asset_id"], "cam_boundary")
+            self.assertEqual((candidate["start_s"], candidate["end_s"]), (6.4, 16.4))
+            self.assertNotIn("SHORT_WINDOW", candidate["warnings"])
+            staged = await call("stage_clip_to_sandbox", query="minimum window")
             job_id = staged["job_id"]
             verified = await call("verify_and_redact", job_id=job_id)
             self.assertEqual(verified["qa_status"], "QA_PASSED")

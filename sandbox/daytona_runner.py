@@ -63,7 +63,8 @@ def run_candidate(source, request, destination, job_id):
                     or result.end_pts != request["end_pts"] or result.frames_checked < 1 or result.has_audio is None):
                 raise ValueError("Worker result does not match the staged window.")
             if result.qa_status == "QA_PASSED":
-                if request["score"] < 0.75 or result.end_pts - result.source_pts < 10 or result.frames_checked < 100:
+                duration = round(result.end_pts - result.source_pts, 6)
+                if request["score"] < 0.75 or duration < 10 or result.frames_checked < 100:
                     raise ValueError("Candidate is ineligible for a QA pass.")
                 names = ["review.mkv", "keyframe.png"]
             elif result.qa_status in ("BLOCKED_REDACTION", "INCONCLUSIVE") and result.derivative_sha256 is None:

@@ -35,7 +35,9 @@ def verify(request):
                               "frame=pts_time", str(source))).get("frames", [])
     times = {float(frame["pts_time"]) for frame in frames if "pts_time" in frame}
     start, end = request["start_pts"], request["end_pts"]
-    if start not in times or end not in times or not 0 < end - start <= 30:
+    # ffprobe reports frame PTS to six decimal places.
+    duration = round(end - start, 6)
+    if start not in times or end not in times or not 0 < duration <= 30:
         raise ValueError("Window does not match source frame timestamps")
     has_audio = request.get("source_has_audio")
     if has_audio is None:
@@ -93,11 +95,11 @@ def verify(request):
     else:
         if request["score"] < 0.75:
             reasons.append(f"Retrieval score {request['score']:.6g} is below 0.75")
-        if end - start < 10:
+        if duration < 10:
             reasons.append("Source window is shorter than 10 seconds")
         if len(paths) < 100:
             reasons.append(f"Only {len(paths)} frames were checked (minimum 100)")
-        if abs(len(paths) / 10 - (end - start)) > 0.101:
+        if abs(len(paths) / 10 - duration) > 0.101:
             reasons.append("Decoded duration differs from the source PTS window by more than 0.101 seconds")
         if reasons:
             status = "INCONCLUSIVE"

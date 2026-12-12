@@ -145,7 +145,7 @@ def search_index(query: str, db_path: Path) -> list[CandidateWindow]:
                 candidate.warnings.append("AUDIO_UNAVAILABLE")
             if score < MIN_CONFIDENCE:
                 candidate.warnings.append("LOW_CONFIDENCE")
-            if candidate.end_pts - candidate.start_pts < MIN_WINDOW_SECONDS:
+            if round(candidate.end_pts - candidate.start_pts, 6) < MIN_WINDOW_SECONDS:
                 candidate.warnings.append("SHORT_WINDOW")
             best_by_asset[candidate.asset_id] = candidate
 
