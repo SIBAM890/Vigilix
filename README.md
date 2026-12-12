@@ -270,23 +270,27 @@ Ask: *"Forklift near-miss, Dock 2, around 14:05."*
 vigilix/
 ├── README.md
 ├── requirements.txt
-├── pytest.ini                   # pytest configuration (pythonpath = .)
-├── .gitignore
-├── .env.example                 # placeholders only, no real keys
-├── trueforge_config.json        # TrueForge MCP connector & approval config
-├── run_demo.py                  # starts the FastMCP server
-├── src/
+├── pytest.ini
+├── .env.example          # placeholders only, no real keys
+├── trueforge_config.json # TrueForge MCP connection and approval rules
+├── run_demo.py           # starts the MCP server
+├── src/                  # Core application logic
 │   ├── __init__.py
-│   ├── server.py                # FastMCP Video-Infra server and tool definitions
-│   ├── schemas.py               # strict Pydantic v2 models
-│   ├── database.py              # SQLite (WAL mode) schema & transaction helpers
-│   ├── gateway.py               # propose -> commit authorization gateway & idempotency ledger
-│   ├── video_index.py           # FFmpeg/ffprobe-backed video indexing & Scout search
-│   └── policy_review.py         # SOP evaluation, advisory memory & incident brief renderer
-├── sandbox/                     # Daytona runner, job staging, ffprobe/ffmpeg/OpenCV worker
-├── skills/                      # SKILL.md & vigilix-incident-audit playbook
-├── sops/                        # versioned facility SOPs loaded into SQLite
-└── tests/                       # conftest.py + gateway, Scout, Verifier, and Policy Review tests
+│   ├── server.py         # FastMCP Video-Infra server and tool definitions
+│   ├── schemas.py        # Pydantic models
+│   ├── database.py       # SQLite WAL schema initialization
+│   ├── gateway.py        # Propose -> Commit authorization gateway
+│   ├── policy_review.py  # Policy Reviewer sub-agent logic
+│   └── video_index.py    # Video metadata extraction
+├── sandbox/              # Fixed ffprobe / ffmpeg / OpenCV scripts
+├── skills/               # SKILL.md - the investigation playbook
+├── sops/                 # Versioned facility SOPs loaded into SQLite
+└── tests/                # Pytest suite
+    ├── conftest.py
+    ├── test_phase1.py
+    ├── test_phase2.py
+    ├── test_policy_review.py
+    └── test_verifier.py
 ```
 
 ---
