@@ -27,7 +27,7 @@ def verify(request):
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
-    if digest.hexdigest() != request["source_sha256"]:
+    if digest.hexdigest() != (request.get("staged_sha256") or request["source_sha256"]):
         raise ValueError("Source digest changed")
 
     probe = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-of", "json"]
@@ -35,10 +35,12 @@ def verify(request):
                               "frame=pts_time", str(source))).get("frames", [])
     times = {float(frame["pts_time"]) for frame in frames if "pts_time" in frame}
     start, end = request["start_pts"], request["end_pts"]
-    if start not in times or end not in times or not 0 < end - start <= 15:
+    if start not in times or end not in times or not 0 < end - start <= 30:
         raise ValueError("Window does not match source frame timestamps")
-    streams = json.loads(media(*probe, "-show_entries", "stream=codec_type", str(source)))["streams"]
-    has_audio = any(stream["codec_type"] == "audio" for stream in streams)
+    has_audio = request.get("source_has_audio")
+    if has_audio is None:
+        streams = json.loads(media(*probe, "-show_entries", "stream=codec_type", str(source)))["streams"]
+        has_audio = any(stream["codec_type"] == "audio" for stream in streams)
 
     # Work in a bounded review resolution and cadence. Preserve absolute PTS until after trim.
     filters = (f"trim=start={start:.6f}:end={end:.6f},setpts=PTS-STARTPTS,fps=10,"

@@ -140,6 +140,14 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                     SELECT RAISE(ABORT, 'Draft payload is immutable');
                 END
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS draft_approvals (
+                    draft_id TEXT PRIMARY KEY REFERENCES drafts(draft_id),
+                    args_hash TEXT NOT NULL,
+                    decision TEXT NOT NULL CHECK (decision IN ('APPROVED', 'DENIED')),
+                    decided_at TEXT NOT NULL
+                )
+            """)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tickets (

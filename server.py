@@ -12,7 +12,7 @@ from pydantic import Field
 
 from database import DEFAULT_DB_PATH, init_db
 from gateway import AuthorizationGateway
-from policy_review import read_memory, read_sop, review_job
+from policy_review import incident_report, read_memory, read_sop, review_job
 from schemas import (
     AssetId,
     CameraMemory,
@@ -97,7 +97,7 @@ def get_memory(asset_id: AssetId) -> CameraMemory:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
 async def review_evidence(job_id: JobId, sop_version: SopVersion = 1) -> PolicyReview:
     """Recheck a verified derivative and return compact evidence, SOP and advisory memory."""
-    return await asyncio.to_thread(review_job, job_id, sop_version, db_path)
+    return await asyncio.to_thread(review_job, job_id, sop_version, db_path, interpret=True)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
@@ -134,6 +134,12 @@ async def commit_ticket(
             draft_id, args_hash, arguments, expected_tool="commit_ticket"
         )
     )
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+async def get_incident_report(job_id: JobId, sop_version: SopVersion = 1, draft_id: Identifier | None = None) -> str:
+    """Render a concise evidence, decision and ticket brief from the stored investigation."""
+    return await asyncio.to_thread(incident_report, job_id, sop_version, db_path, draft_id)
 
 
 def run_server(transport: Literal["sse", "streamable-http"] = "sse") -> None:

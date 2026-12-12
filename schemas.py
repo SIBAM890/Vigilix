@@ -50,6 +50,12 @@ class CameraMemory(PolicyModel):
     approved_cases: list[ApprovedCase] = Field(default_factory=list, max_length=5)
 
 
+class FrameInterpretation(PolicyModel):
+    intersecting_paths: bool | None
+    evasive_action: bool | None
+    occupied_zone_entry: bool | None
+
+
 class IncidentObservation(PolicyModel):
     job_id: JobId
     derivative_sha256: Sha256
@@ -73,6 +79,7 @@ class PolicyReview(PolicyModel):
     observation: IncidentObservation | None
     assessment: Literal["NEEDS_INCIDENT_OBSERVATION", "INCONCLUSIVE", "MATCHED_RULE"]
     severity: Severity | None
+    advisory_frame_interpretation: FrameInterpretation | None = None
 
 
 class CandidateWindow(BaseModel):
@@ -189,7 +196,7 @@ class CommitResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    status: Literal["EXECUTED", "FAILED"] = Field(..., description="Execution outcome.")
+    status: Literal["EXECUTED", "ALREADY_EXECUTED", "TIMEOUT", "FAILED"] = Field(..., description="Execution outcome.")
     ticket_id: Optional[str] = Field(default=None, description="Created ticket identifier, if executed.")
     message: str = Field(..., description="Human-readable commit status message.")
 

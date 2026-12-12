@@ -12,12 +12,16 @@ from unittest.mock import MagicMock, patch
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
+import json
+from contextlib import closing
+
 import server
-from database import init_db
+from gateway import AuthorizationGateway
+from database import get_connection, init_db
 from policy_review import record_observation
 from sandbox import verify_and_redact as worker
 from sandbox.daytona_runner import backend, run_candidate
-from video_index import file_sha256, index_video
+from video_index import file_sha256, index_video, probe
 
 
 class BackendTests(unittest.TestCase):
@@ -125,6 +129,7 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(incomplete.isError, incomplete.content)
             self.assertEqual(incomplete.structuredContent["status"], "FAILED")
             self.assertIn("Hash mismatch", incomplete.structuredContent["message"])
+            AuthorizationGateway(server.db_path).record_decision(draft["draft_id"], draft["args_hash"], "APPROVED")
             Path(result["sandbox_path"]).write_bytes(b"changed")
             stale = await session.call_tool("commit_ticket", commit_args)
             self.assertFalse(stale.isError, stale.content)
@@ -143,6 +148,8 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.derivative_sha256)
         self.assertIsNone(result.sandbox_path)
         self.assertTrue(Path(result.contact_sheet).is_file())
+        with self.assertRaisesRegex(ValueError, "QA-passed"):
+            AuthorizationGateway(self.db).propose_ticket("Blocked", job_id=job.job_id)
 
     def test_worker_rejects_undecodable_bytes_even_when_the_hash_matches(self):
         corrupt = self.root / "corrupt.bin"
@@ -165,3 +172,28 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["qa_status"], "BLOCKED_REDACTION")
         self.assertNotIn("derivative_sha256", result)
         self.assertTrue(Path("contact.png").is_file())
+        job_id = "e" * 32
+        with closing(get_connection(self.db)) as conn:
+            conn.execute("INSERT INTO jobs VALUES (?, 'BLOCKED_REDACTION', 'fixture')", (job_id,))
+            conn.execute("INSERT INTO verification_jobs VALUES (?, '[]', ?)",
+                         (job_id, json.dumps({**result, "job_id": job_id})))
+        with self.assertRaisesRegex(ValueError, "QA-passed"):
+            AuthorizationGateway(self.db).propose_ticket("Blocked", job_id=job_id)
+
+    async def test_stage_preserves_original_pts_and_uploads_only_selected_frames(self):
+        source = self.root / "long.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=80x60:r=5:d=45",
+                        "-c:v", "mpeg4", str(source)], check=True, timeout=30)
+        index_video("cam_c", source, "forklifts close call at dock 2", 11, self.db)
+        job = await server.stage_clip_to_sandbox("find the forklift near-miss dock 2")
+        self.assertEqual(job.candidates[0].retrieval_score, 1.0)
+        staged = self.root / ".vigilix" / job.job_id / "inbox" / "0"
+        frames = probe(staged, "-select_streams", "V:0", "-show_entries", "frame=pts_time")["frames"]
+        self.assertEqual([float(f["pts_time"]) for f in frames], [11 + i / 5 for i in range(101)])
+        with closing(get_connection(self.db)) as conn:
+            manifest = json.loads(conn.execute("SELECT manifest FROM verification_jobs WHERE job_id=?",
+                                               (job.job_id,)).fetchone()[0])
+        self.assertEqual(manifest[0]["staged_sha256"], file_sha256(staged))
+        self.assertEqual(manifest[0]["source_sha256"], file_sha256(source))
+        result = await server.verify_and_redact(job.job_id)
+        self.assertEqual((result.qa_status, result.source_pts, result.end_pts), ("QA_PASSED", 11, 31))

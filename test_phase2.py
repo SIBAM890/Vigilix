@@ -75,6 +75,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
                 "stage_clip_to_sandbox": (False, False), "verify_and_redact": (False, False),
                 "propose_ticket": (False, False),
                 "commit_ticket": (False, True),
+                "get_incident_report": (True, False),
             })
             self.assertTrue(all(tool.inputSchema.get("additionalProperties") is False for tool in tools))
             invalid_search = await session.call_tool("search_moments", {"query": 123})
@@ -130,7 +131,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
         actual_pts = [float(line) for line in timestamps.splitlines() if line]
         candidate, = server.search_moments("forklift")
         self.assertEqual(candidate.start_pts, min(value for value in actual_pts if value >= 2.13))
-        self.assertEqual(candidate.end_pts, max(value for value in actual_pts if value <= candidate.start_pts + 12))
+        self.assertEqual(candidate.end_pts, max(value for value in actual_pts if value <= candidate.start_pts + 20))
         self.assertIn("AUDIO_UNAVAILABLE", candidate.warnings)
 
         corrupt = self.directory / "corrupt.mp4"

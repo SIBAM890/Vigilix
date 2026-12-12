@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import subprocess
+import unicodedata
 from bisect import bisect_left, bisect_right
 from contextlib import closing
 from math import isfinite
@@ -17,7 +18,7 @@ from pydantic import TypeAdapter
 from database import DEFAULT_DB_PATH, get_connection, init_db, transaction
 from schemas import AssetId, CandidateWindow, Timestamp, VideoMetadata
 
-WINDOW_SECONDS = 12
+WINDOW_SECONDS = 20
 MIN_WINDOW_SECONDS = 10
 MIN_CONFIDENCE = 0.75
 
@@ -45,7 +46,13 @@ def file_sha256(path: Path) -> str:
 
 
 def tokens(text: str) -> set[str]:
-    return set(re.findall(r"[^\W_]+", text.casefold()))
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    normalized = re.sub(r"\bnear[\s_\-\u2010-\u2015]*miss(?:es)?\b|\bclose[\s-]+call(?:s)?\b",
+                        " near_miss ", normalized)
+    aliases = {"forklifts": "forklift", "lifttruck": "forklift", "docks": "dock"}
+    terms = re.findall(r"near_miss|[^\W_]+", normalized)
+    ignored = {"a", "an", "at", "find", "for", "in", "of", "on", "show", "the", "me"}
+    return {aliases.get(term, term) for term in terms if term not in ignored}
 
 
 def index_video(

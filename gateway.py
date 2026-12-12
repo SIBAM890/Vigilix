@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from database import DEFAULT_DB_PATH, get_connection, init_db, transaction
-from policy_review import review_job
-from schemas import CommitResponse, DraftResponse, TicketArguments, TicketDraftResponse, TicketEvidence
+from policy_review import review_job, validate_verification_record
+from schemas import CommitResponse, DraftResponse, TicketArguments, TicketDraftResponse, TicketEvidence, VerifyResponse
 
 
 class AuthorizationGateway:
@@ -44,7 +47,7 @@ class AuthorizationGateway:
         job_id: str,
         tool_name: str,
         args_dict: dict[str, Any],
-        derivative_sha256: str | None = None,
+        derivative_sha256: str,
     ) -> DraftResponse:
         canonical_json = self.canonicalize_args(args_dict)
         args_hash = self.hash_canonical_json(canonical_json)
@@ -55,19 +58,40 @@ class AuthorizationGateway:
             VALUES (?, ?, ?, ?, ?, 'PROPOSED', ?, ?, ?)
             ON CONFLICT(idempotency_key) DO NOTHING
         """, (f"draft_{uuid.uuid4().hex[:12]}", job_id, tool_name, canonical_json, args_hash, key,
-              json.dumps([job_id]) if derivative_sha256 else None, derivative_sha256))
+              json.dumps([job_id]), derivative_sha256))
         row = conn.execute("SELECT draft_id, status FROM drafts WHERE idempotency_key=?", (key,)).fetchone()
         return DraftResponse(draft_id=row["draft_id"], args_hash=args_hash, status=row["status"],
                              preview_text=f"[{row['status']}] job={job_id} tool={tool_name} args={canonical_json}")
 
     def propose_action(self, job_id: str, tool_name: str, args_dict: dict[str, Any]) -> DraftResponse:
         """Persist a proposal, applying the review gate to every ticket proposal."""
-        if not job_id or not tool_name:
-            raise ValueError("job_id and tool_name must be non-empty strings")
-        if tool_name == "commit_ticket":
-            return self.propose_ticket(job_id=job_id, **args_dict)
+        if tool_name != "commit_ticket":
+            raise ValueError("Unsupported action. Use a policy-reviewed ticket proposal.")
+        return self.propose_ticket(job_id=job_id, **args_dict)
+
+    def record_decision(self, draft_id: str, args_hash: str, decision: str) -> None:
+        """Record a decision from the trusted local operator interface."""
+        if decision not in ("APPROVED", "DENIED"):
+            raise ValueError("Invalid approval decision.")
         with closing(get_connection(self.db_path)) as conn, transaction(conn):
-            return self._save_draft(conn, job_id, tool_name, args_dict)
+            draft = conn.execute(
+                "SELECT args_hash, tool_name, status, derivative_sha256 FROM drafts WHERE draft_id=?",
+                (draft_id,),
+            ).fetchone()
+            if (draft is None or draft["status"] != "PROPOSED" or draft["tool_name"] != "commit_ticket"
+                    or not draft["derivative_sha256"] or not hmac.compare_digest(draft["args_hash"], args_hash)):
+                raise ValueError("Decision must match a pending policy-reviewed draft and its hash.")
+            conn.execute(
+                "INSERT INTO draft_approvals VALUES (?, ?, ?, ?) ON CONFLICT(draft_id) DO NOTHING",
+                (draft_id, args_hash, decision, datetime.now(timezone.utc).isoformat()),
+            )
+            current = conn.execute(
+                "SELECT decision FROM draft_approvals WHERE draft_id=?", (draft_id,),
+            ).fetchone()
+            if current["decision"] != decision:
+                raise ValueError("A decision was already recorded for this draft.")
+            if decision == "DENIED":
+                conn.execute("UPDATE drafts SET status='REJECTED' WHERE draft_id=?", (draft_id,))
 
     def _reviewed_arguments(self, job_id: str, title: str, sop_version: int) -> TicketArguments:
         review = review_job(job_id, sop_version, self.db_path)
@@ -86,13 +110,19 @@ class AuthorizationGateway:
             if job_id is None:
                 if evidence_hash is None:
                     raise ValueError("Provide the reviewed job_id or its evidence_hash.")
-                matches = conn.execute("""
-                    SELECT job_id FROM verification_jobs JOIN jobs USING (job_id)
-                    WHERE jobs.state='QA_PASSED' AND CASE WHEN json_valid(result) THEN
-                        json_extract(result, '$.qa_status')='QA_PASSED'
-                        AND json_extract(result, '$.derivative_sha256')=?
-                    END LIMIT 2
-                """, (evidence_hash,)).fetchall()
+                matches = []
+                rows = conn.execute("""
+                    SELECT job_id, result FROM verification_jobs JOIN jobs USING (job_id)
+                    WHERE jobs.state='QA_PASSED'
+                """)
+                for row in rows:
+                    try:
+                        result = VerifyResponse.model_validate_json(row["result"])
+                        validate_verification_record(result, row["job_id"])
+                    except ValueError as exc:
+                        raise ValueError("Malformed QA verification record. Supply a reviewed job_id.") from exc
+                    if result.derivative_sha256 == evidence_hash:
+                        matches.append(row)
                 if len(matches) != 1:
                     raise ValueError("Evidence hash must identify one verified job. Supply the reviewed job_id.")
                 job_id = matches[0]["job_id"]
@@ -136,13 +166,6 @@ class AuthorizationGateway:
                         message=f"Draft '{draft_id}' not found.",
                     )
 
-                if draft["status"] != "PROPOSED":
-                    return CommitResponse(
-                        status="FAILED",
-                        ticket_id=None,
-                        message=f"Draft '{draft_id}' cannot be committed from status '{draft['status']}'.",
-                    )
-
                 stored_hash: str = draft["args_hash"]
                 if not hmac.compare_digest(submitted_args_hash, stored_hash):
                     return CommitResponse(
@@ -158,42 +181,42 @@ class AuthorizationGateway:
                         message="SECURITY ALERT: Hash mismatch between explicit_args and stored draft.",
                     )
 
-                if expected_tool and draft["tool_name"] != expected_tool:
-                    return CommitResponse(status="FAILED", message="Draft belongs to another tool.")
-                if draft["tool_name"] == "commit_ticket":
-                    if draft["derivative_sha256"] is None:
-                        return CommitResponse(status="FAILED", message="Legacy ticket draft requires a new policy-reviewed proposal.")
-                    try:
-                        approved = TicketArguments.model_validate(explicit_args)
-                        current = self._reviewed_arguments(draft["job_id"], approved.title, approved.evidence.sop_version)
-                    except (ValueError, OSError):
-                        return CommitResponse(status="FAILED", message="Draft evidence or policy review is no longer valid.")
-                    if current != approved or draft["derivative_sha256"] != current.evidence_hash:
-                        return CommitResponse(status="FAILED", message="Policy review changed. Propose a new ticket draft.")
+                if draft["tool_name"] != "commit_ticket" or (expected_tool and expected_tool != "commit_ticket"):
+                    return CommitResponse(status="FAILED", message="Draft belongs to an unsupported tool.")
+                if not draft["derivative_sha256"]:
+                    return CommitResponse(status="FAILED", message="Legacy ticket draft requires a new policy-reviewed proposal.")
+                approval = conn.execute(
+                    "SELECT decision FROM draft_approvals WHERE draft_id=? AND args_hash=?",
+                    (draft_id, stored_hash),
+                ).fetchone()
+                if approval is None or approval["decision"] != "APPROVED":
+                    return CommitResponse(status="FAILED", message="A recorded human approval is required.")
 
-                ticket_id = f"tkt_{uuid.uuid4().hex[:12]}"
-                idempotency_key: str = draft["idempotency_key"]
-
+                existing = conn.execute("SELECT ticket_id FROM tickets WHERE idempotency_key=?",
+                                        (draft["idempotency_key"],)).fetchone()
+                if existing:
+                    return CommitResponse(status="ALREADY_EXECUTED", ticket_id=existing["ticket_id"],
+                                          message="The approved draft already created this ticket.")
+                if draft["status"] != "PROPOSED":
+                    return CommitResponse(status="FAILED", message="Draft is no longer pending.")
                 try:
-                    conn.execute(
-                        """
-                        INSERT INTO tickets (ticket_id, idempotency_key, status)
-                        VALUES (?, ?, 'CREATED');
-                        """,
-                        (ticket_id, idempotency_key),
-                    )
-                except sqlite3.IntegrityError:
-                    return CommitResponse(
-                        status="FAILED",
-                        ticket_id=None,
-                        message=f"Duplicate ticket blocked by idempotency_key for draft '{draft_id}'.",
-                    )
+                    approved = TicketArguments.model_validate(explicit_args)
+                    current = self._reviewed_arguments(draft["job_id"], approved.title, approved.evidence.sop_version)
+                except (ValueError, OSError):
+                    return CommitResponse(status="FAILED", message="Draft evidence or policy review is no longer valid.")
+                if current != approved or draft["derivative_sha256"] != current.evidence_hash:
+                    return CommitResponse(status="FAILED", message="Policy review changed. Propose a new ticket draft.")
+
+                simulated_timeout = os.getenv("VIGILIX_MOCK_TICKET_TIMEOUT") == "1"
+                ticket_id = self._create_mock_ticket(conn, draft["idempotency_key"], simulated_timeout)
 
                 conn.execute(
                     "UPDATE drafts SET status = 'EXECUTED' WHERE draft_id = ?;",
                     (draft_id,),
                 )
 
+            if simulated_timeout:
+                return CommitResponse(status="TIMEOUT", message="Mock adapter response timed out. Retry the approved draft.")
             return CommitResponse(
                 status="EXECUTED",
                 ticket_id=ticket_id,
@@ -201,3 +224,33 @@ class AuthorizationGateway:
             )
         finally:
             conn.close()
+
+
+    @staticmethod
+    def _create_mock_ticket(conn: sqlite3.Connection, key: str, simulated_timeout: bool) -> str:
+        ticket_id = f"tkt_{uuid.uuid4().hex[:12]}"
+        status = "RESPONSE_TIMED_OUT" if simulated_timeout else "CREATED"
+        conn.execute("INSERT INTO tickets VALUES (?, ?, ?)", (ticket_id, key, status))
+        return ticket_id
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Record a local human decision for an incident ticket.")
+    parser.add_argument("draft_id")
+    parser.add_argument("args_hash")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
+    args = parser.parse_args()
+    gateway = AuthorizationGateway(args.db)
+    with closing(get_connection(args.db)) as conn:
+        draft = conn.execute("SELECT args_hash, canonical_args_json FROM drafts WHERE draft_id=?",
+                             (args.draft_id,)).fetchone()
+    if draft is None or not hmac.compare_digest(draft["args_hash"], args.args_hash):
+        parser.error("Draft ID or argument hash does not match.")
+    print(json.dumps(json.loads(draft["canonical_args_json"]), indent=2, ensure_ascii=True))
+    decision = input("Type APPROVED or DENIED to record your decision: ").strip()
+    gateway.record_decision(args.draft_id, args.args_hash, decision)
+    print(f"Recorded {decision} for {args.draft_id}.")
+
+
+if __name__ == "__main__":
+    main()

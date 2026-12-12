@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,8 +10,26 @@ from uuid import uuid4
 
 from database import get_connection, transaction
 from schemas import StageResponse, VerifyResponse
-from video_index import file_sha256, search_index
+from video_index import file_sha256, probe, search_index
 from sandbox.daytona_runner import backend, run_candidate
+
+
+def stage_window(source, staged, start, end):
+    """Write only the selected video frames, retaining their original presentation times."""
+    command = [
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+        "-copyts", "-i", str(source), "-map", "0:V:0", "-map_metadata", "-1", "-an",
+        "-vf", f"settb=1/1000000,trim=start={start:.6f}:end={end + 0.000001:.6f}",
+        "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
+        "-c:v", "ffv1", "-threads", "1", "-f", "nut", str(staged),
+    ]
+    result = subprocess.run(command, capture_output=True, timeout=120)
+    if result.returncode or result.stderr.strip():
+        raise ValueError("Candidate window could not be staged.")
+    frames = probe(staged, "-select_streams", "V:0", "-show_entries", "frame=pts_time").get("frames", [])
+    pts = [float(frame["pts_time"]) for frame in frames if "pts_time" in frame]
+    if not pts or min(pts) != start or max(pts) != end:
+        raise ValueError("Staged clip does not preserve the candidate frame timestamps.")
 
 
 def stage(query, db_path):
@@ -25,17 +44,33 @@ def stage(query, db_path):
     try:
         with closing(get_connection(db_path)) as conn:
             for position, candidate in enumerate(candidates):
-                row = conn.execute("SELECT source_path, source_sha256 FROM videos WHERE asset_id=?",
+                row = conn.execute("SELECT source_path, source_sha256, has_audio FROM videos WHERE asset_id=?",
                                    (candidate.asset_id,)).fetchone()
                 staged = inbox / str(position)
+                source = Path(row["source_path"])
+                failure = None
+                digest = None
                 try:
-                    shutil.copyfile(row["source_path"], staged)
-                    failure = None if file_sha256(staged) == row["source_sha256"] else "HASH_MISMATCH"
+                    if file_sha256(source) != row["source_sha256"]:
+                        failure = "HASH_MISMATCH"
+                    else:
+                        stage_window(source, staged, candidate.start_pts, candidate.end_pts)
+                        if file_sha256(source) != row["source_sha256"]:
+                            failure = "HASH_MISMATCH"
+                        else:
+                            digest = file_sha256(staged)
                 except FileNotFoundError:
+                    if source.exists():
+                        raise
                     failure = "MISSING"
+                except (ValueError, subprocess.TimeoutExpired):
+                    failure = "DECODE_FAILED"
+                if failure:
+                    staged.unlink(missing_ok=True)
                 manifest.append(dict(asset_id=candidate.asset_id, start_pts=candidate.start_pts,
                                      end_pts=candidate.end_pts, score=candidate.retrieval_score,
-                                     source_sha256=row["source_sha256"], failure=failure))
+                                     source_sha256=row["source_sha256"], staged_sha256=digest,
+                                     source_has_audio=bool(row["has_audio"]), failure=failure))
             with transaction(conn):
                 conn.execute("INSERT INTO jobs VALUES (?, 'STAGED', ?)",
                              (job_id, datetime.now(timezone.utc).isoformat()))
@@ -66,12 +101,15 @@ def verify_job(job_id, db_path):
     if row["result"]:
         return saved_result(row["result"])
 
+    candidates = json.loads(row["manifest"])
+    if any("staged_sha256" not in candidate for candidate in candidates):
+        raise ValueError("This pending job predates window-only staging. Stage the query again.")
     job_dir = db_path.resolve().parent / ".vigilix" / job_id
     inbox = job_dir / "inbox"
     destination = job_dir / uuid4().hex
     failures = {}
     try:
-        for position, candidate in enumerate(json.loads(row["manifest"])):
+        for position, candidate in enumerate(candidates):
             asset = candidate["asset_id"]
             failure = candidate.pop("failure")
             if failure is None:

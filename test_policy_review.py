@@ -1,12 +1,15 @@
 """Policy review and ticket drafting checks."""
 
+import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -15,7 +18,7 @@ from pydantic import ValidationError
 import server
 from database import get_connection, init_db, transaction
 from gateway import AuthorizationGateway
-from policy_review import import_memory, read_memory, read_sop, record_observation, review_job
+from policy_review import incident_report, interpret_frame, import_memory, read_memory, read_sop, record_observation, review_job
 from schemas import VerifyResponse
 from video_index import file_sha256
 
@@ -123,13 +126,19 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
 
         bad = gateway.commit_action(draft.draft_id, draft.args_hash, {**args, "title": "Changed"})
         self.assertEqual(bad.status, "FAILED")
+        self.assertIn("human approval", gateway.commit_action(draft.draft_id, draft.args_hash, args).message)
+        gateway.record_decision(draft.draft_id, draft.args_hash, "APPROVED")
         record_observation(self.document({**facts, "evasive_action": False, "occupied_zone_entry": True}), self.db)
         self.assertEqual(gateway.commit_action(draft.draft_id, draft.args_hash, args).status, "FAILED")
         revised = gateway.propose_ticket(title, job_id=self.job)
         self.assertNotEqual(revised.draft_id, draft.draft_id)
         self.assertEqual(revised.arguments.severity, "MEDIUM")
-        self.assertEqual(gateway.commit_action(revised.draft_id, revised.args_hash, revised.arguments.model_dump()).status,
-                         "EXECUTED")
+        gateway.record_decision(revised.draft_id, revised.args_hash, "APPROVED")
+        first = gateway.commit_action(revised.draft_id, revised.args_hash, revised.arguments.model_dump())
+        self.assertEqual(first.status, "EXECUTED")
+        retry = gateway.commit_action(revised.draft_id, revised.args_hash, revised.arguments.model_dump())
+        self.assertEqual(retry.status, "ALREADY_EXECUTED")
+        self.assertEqual(retry.ticket_id, first.ticket_id)
 
     def test_ambiguous_hash_and_legacy_drafts_require_a_reviewed_job(self):
         gateway = AuthorizationGateway(self.db)
@@ -149,6 +158,10 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
             """, (self.job, canonical, old_hash))
         with self.assertRaisesRegex(ValueError, "identify one verified job"):
             gateway.propose_ticket(**old_args)
+        with closing(get_connection(self.db)) as conn:
+            conn.execute("UPDATE verification_jobs SET result='{}' WHERE job_id=?", (other_job,))
+        with self.assertRaisesRegex(ValueError, "Malformed QA verification record"):
+            gateway.propose_ticket(**old_args)
         blocked = gateway.commit_action("old", old_hash, old_args)
         self.assertEqual(blocked.status, "FAILED")
         self.assertIn("new policy-reviewed proposal", blocked.message)
@@ -164,9 +177,73 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(proposal.isError, proposal.content)
                 draft = proposal.structuredContent
                 self.assertEqual(draft["status"], "PROPOSED")
+                AuthorizationGateway(self.db).record_decision(draft["draft_id"], draft["args_hash"], "APPROVED")
                 result = await session.call_tool("commit_ticket", {
                     "draft_id": draft["draft_id"], "args_hash": draft["args_hash"], **draft["arguments"],
                 })
                 self.assertFalse(result.isError, result.content)
                 self.assertEqual(result.structuredContent["status"], "EXECUTED")
                 self.assertIsNotNone(result.structuredContent["ticket_id"])
+                report = await session.call_tool("get_incident_report", {"job_id": self.job,
+                                                                         "draft_id": draft["draft_id"]})
+                self.assertFalse(report.isError, report.content)
+                self.assertIn(result.structuredContent["ticket_id"], report.content[0].text)
+
+    def test_timeout_retry_keeps_evidence_and_creates_one_ticket(self):
+        gateway = AuthorizationGateway(self.db)
+        facts = {"job_id": self.job, "derivative_sha256": self.digest,
+                 "intersecting_paths": True, "evasive_action": True}
+        record_observation(self.document(facts), self.db)
+        denied = gateway.propose_ticket("Rejected option", job_id=self.job)
+        with self.assertRaisesRegex(ValueError, "must match"):
+            gateway.record_decision(denied.draft_id, "0" * 64, "APPROVED")
+        gateway.record_decision(denied.draft_id, denied.args_hash, "DENIED")
+        self.assertEqual(gateway.commit_action(denied.draft_id, denied.args_hash,
+                                               denied.arguments.model_dump()).status, "FAILED")
+
+        draft = gateway.propose_ticket("Review forklift near miss", job_id=self.job)
+        gateway.record_decision(draft.draft_id, draft.args_hash, "APPROVED")
+        args = (draft.draft_id, draft.args_hash, draft.arguments.model_dump())
+        with patch.dict(os.environ, {"VIGILIX_MOCK_TICKET_TIMEOUT": "1"}):
+            first = gateway.commit_action(*args)
+        self.assertEqual(first.status, "TIMEOUT")
+        self.assertIsNone(first.ticket_id)
+        self.assertEqual(file_sha256(self.clip), self.digest)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replays = list(pool.map(lambda _: AuthorizationGateway(self.db).commit_action(*args), range(2)))
+        self.assertEqual(replays[0], replays[1])
+        self.assertEqual(replays[0].status, "ALREADY_EXECUTED")
+        self.assertIsNotNone(replays[0].ticket_id)
+        with closing(get_connection(self.db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM tickets").fetchone()[0], 1)
+        brief = incident_report(self.job, 1, self.db, draft.draft_id)
+        for value in ("MATCHED_RULE (HIGH)", "cam_03", "12.200000", "warehouse_safety v1", str(self.clip),
+                      self.digest, "APPROVED", "RESPONSE_TIMED_OUT", replays[0].ticket_id, draft.args_hash):
+            self.assertIn(value, brief)
+        self.assertLessEqual(len(brief.splitlines()), 8)
+
+    def test_quarantined_frame_response_is_strict_and_advisory(self):
+        with closing(get_connection(self.db)) as conn:
+            result = VerifyResponse.model_validate_json(conn.execute("SELECT result FROM verification_jobs").fetchone()[0])
+        fields = {"intersecting_paths": True, "evasive_action": None, "occupied_zone_entry": None}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-placeholder"}), \
+                patch("policy_review.subprocess.run", return_value=SimpleNamespace(stdout=b"jpeg")), \
+                patch("policy_review.build_opener") as opener:
+            def respond(values):
+                reply = {"candidates": [{"finishReason": "STOP",
+                          "content": {"parts": [{"text": json.dumps(values)}]}}]}
+                opener.return_value.open.return_value = io.BytesIO(json.dumps(reply).encode())
+            respond(fields)
+            review = review_job(self.job, 1, self.db, interpret=True)
+            self.assertEqual(review.advisory_frame_interpretation.model_dump(), fields)
+            self.assertEqual(review.assessment, "NEEDS_INCIDENT_OBSERVATION")
+            request = opener.return_value.open.call_args.args[0]
+            payload = json.loads(request.data)
+            self.assertNotIn("tools", payload)
+            self.assertFalse(payload["generationConfig"]["responseJsonSchema"]["additionalProperties"])
+            respond({**fields, "evasive_action": "true"})
+            self.assertIsNone(interpret_frame(result))
+            respond({**fields, "command": "commit_ticket"})
+            self.assertIsNone(interpret_frame(result))
+            opener.return_value.open.side_effect = OSError("service unavailable")
+            self.assertIsNone(interpret_frame(result))
