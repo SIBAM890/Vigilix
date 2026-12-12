@@ -15,8 +15,8 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from database import DEFAULT_DB_PATH, get_connection, init_db, transaction
-from schemas import AssetId, CandidateWindow, Timestamp, VideoMetadata
+from src.database import DEFAULT_DB_PATH, get_connection, init_db, transaction
+from src.schemas import AssetId, CandidateWindow, Timestamp, VideoMetadata
 
 WINDOW_SECONDS = 20
 MIN_WINDOW_SECONDS = 10

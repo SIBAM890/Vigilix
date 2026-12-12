@@ -1,0 +1,2 @@
+"""Vigilix core package."""
+

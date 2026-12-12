@@ -11,10 +11,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from contextlib import closing
 from pathlib import Path
 
-from database import DEFAULT_DB_PATH, get_connection, init_db, transaction
+from src.database import DEFAULT_DB_PATH, get_connection, init_db, transaction
 from sandbox.jobs import AUDIO_UNAVAILABLE_WARNING, saved_result
-from video_index import file_sha256
-from schemas import CameraMemory, FrameInterpretation, IncidentObservation, PolicyReview, TicketArguments, VerifyResponse, WarehouseSOP
+from src.video_index import file_sha256
+from src.schemas import CameraMemory, FrameInterpretation, IncidentObservation, PolicyReview, TicketArguments, VerifyResponse, WarehouseSOP
 
 
 def read_sop(version: int, db_path: Path) -> WarehouseSOP:

@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from schemas import VerifyResponse
-from video_index import file_sha256
+from src.schemas import VerifyResponse
+from src.video_index import file_sha256
 
 WORKER = Path(__file__).with_name("verify_and_redact.py")
 REMOTE = "/tmp/sightclip"

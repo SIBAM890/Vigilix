@@ -15,12 +15,12 @@ from unittest.mock import patch
 from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
-import server
-from database import get_connection, init_db, transaction
-from gateway import AuthorizationGateway
-from policy_review import incident_report, interpret_frame, import_memory, read_memory, read_sop, record_observation, review_job
-from schemas import VerifyResponse
-from video_index import file_sha256
+from src import server
+from src.database import get_connection, init_db, transaction
+from src.gateway import AuthorizationGateway
+from src.policy_review import incident_report, interpret_frame, import_memory, read_memory, read_sop, record_observation, review_job
+from src.schemas import VerifyResponse
+from src.video_index import file_sha256
 
 
 class PolicyTests(unittest.IsolatedAsyncioTestCase):
@@ -241,8 +241,8 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
             result = VerifyResponse.model_validate_json(conn.execute("SELECT result FROM verification_jobs").fetchone()[0])
         fields = {"intersecting_paths": True, "evasive_action": None, "occupied_zone_entry": None}
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-placeholder"}), \
-                patch("policy_review.subprocess.run", return_value=SimpleNamespace(stdout=b"jpeg")), \
-                patch("policy_review.build_opener") as opener:
+                patch("src.policy_review.subprocess.run", return_value=SimpleNamespace(stdout=b"jpeg")), \
+                patch("src.policy_review.build_opener") as opener:
             def respond(values):
                 reply = {"candidates": [{"finishReason": "STOP",
                           "content": {"parts": [{"text": json.dumps(values)}]}}]}

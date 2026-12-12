@@ -4,8 +4,8 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from database import get_connection
-from gateway import AuthorizationGateway
+from src.database import get_connection
+from src.gateway import AuthorizationGateway
 
 
 def test_legacy_gateway_is_blocked():

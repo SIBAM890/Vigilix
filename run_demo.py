@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-import server
+from src import server
 
 
 def main() -> None:

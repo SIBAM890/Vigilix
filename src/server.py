@@ -10,10 +10,10 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import Tool, ToolAnnotations
 from pydantic import Field
 
-from database import DEFAULT_DB_PATH, init_db
-from gateway import AuthorizationGateway
-from policy_review import incident_report, read_memory, read_sop, review_job
-from schemas import (
+from src.database import DEFAULT_DB_PATH, init_db
+from src.gateway import AuthorizationGateway
+from src.policy_review import incident_report, read_memory, read_sop, review_job
+from src.schemas import (
     AssetId,
     CameraMemory,
     CandidateWindow,
@@ -31,7 +31,7 @@ from schemas import (
     VideoMetadata,
     WarehouseSOP,
 )
-from video_index import get_metadata, search_index
+from src.video_index import get_metadata, search_index
 from sandbox.jobs import stage, verify_job
 
 Query = Annotated[str, Field(strict=True, min_length=1, max_length=500)]

@@ -15,13 +15,13 @@ from mcp.shared.memory import create_connected_server_and_client_session
 import json
 from contextlib import closing
 
-import server
-from gateway import AuthorizationGateway
-from database import get_connection, init_db
-from policy_review import record_observation
+from src import server
+from src.gateway import AuthorizationGateway
+from src.database import get_connection, init_db
+from src.policy_review import record_observation
 from sandbox import verify_and_redact as worker
 from sandbox.daytona_runner import backend, run_candidate
-from video_index import file_sha256, index_video, probe
+from src.video_index import file_sha256, index_video, probe
 
 
 class BackendTests(unittest.TestCase):
@@ -239,7 +239,7 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
             commit_args = {"draft_id": draft["draft_id"], "args_hash": draft["args_hash"], **draft["arguments"]}
             self.assertEqual((await call("commit_ticket", **commit_args))["status"], "FAILED")
             subprocess.run(
-                [sys.executable, "-B", "gateway.py", draft["draft_id"], draft["args_hash"], "--db", str(self.db)],
+                [sys.executable, "-B", "-m", "src.gateway", draft["draft_id"], draft["args_hash"], "--db", str(self.db)],
                 cwd=Path(__file__).resolve().parent, input="APPROVED\n", text=True,
                 capture_output=True, check=True, timeout=30,
             )

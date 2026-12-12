@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
-import server
-from database import init_db
-from video_index import index_video
+from src import server
+from src.database import init_db
+from src.video_index import index_video
 
 
 def sample_probe(path: Path, *options: str) -> dict:
@@ -37,7 +37,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
     def index_sample(self, asset_id: str, description: str, from_second: float = 0.0) -> None:
         source = self.directory / f"{asset_id}.mp4"
         source.write_bytes(b"sample video bytes")
-        with patch("video_index.probe", side_effect=sample_probe):
+        with patch("src.video_index.probe", side_effect=sample_probe):
             index_video(asset_id, source, description, from_second, self.db_path)
 
     async def test_scout_returns_manifest_matches_and_real_probe_values_over_mcp(self) -> None:
@@ -107,7 +107,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
         self.index_sample("cam_01", "forklift")
         source = self.directory / "cam_01.mp4"
         source.write_bytes(b"different footage")
-        with patch("video_index.probe", side_effect=sample_probe):
+        with patch("src.video_index.probe", side_effect=sample_probe):
             with self.assertRaisesRegex(ValueError, "different source bytes"):
                 index_video("cam_01", source, "changed description", db_path=self.db_path)
 

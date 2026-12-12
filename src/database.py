@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from schemas import WarehouseSOP
+from src.schemas import WarehouseSOP
 
 DEFAULT_DB_PATH = Path("vigilix.db")
 
@@ -47,7 +47,7 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                     PRIMARY KEY (sop_id, version)
                 )
             """)
-            sop_dir = Path(__file__).resolve().parent / "sops"
+            sop_dir = Path(__file__).resolve().parent.parent / "sops"
             for path in sorted(sop_dir.glob("warehouse_safety_v*.json")):
                 sop = WarehouseSOP.model_validate_json(path.read_bytes())
                 if path.name != f"{sop.sop_id}_v{sop.version}.json":

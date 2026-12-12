@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from database import get_connection, transaction
-from schemas import StageResponse, VerifyResponse
-from video_index import file_sha256, probe, search_index
+from src.database import get_connection, transaction
+from src.schemas import StageResponse, VerifyResponse
+from src.video_index import file_sha256, probe, search_index
 from sandbox.daytona_runner import backend, run_candidate
 
 
