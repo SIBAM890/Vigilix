@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from contextlib import closing
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -12,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import Tool, ToolAnnotations
 from pydantic import Field
 
-from database import DEFAULT_DB_PATH, get_connection, init_db
+from database import DEFAULT_DB_PATH, init_db
 from gateway import AuthorizationGateway
 from policy_review import read_memory, read_sop, review_job
 from schemas import (
@@ -20,12 +18,15 @@ from schemas import (
     CameraMemory,
     CandidateWindow,
     CommitResponse,
-    DraftResponse,
     JobId,
     PolicyReview,
+    Severity,
     Sha256,
     SopVersion,
     StageResponse,
+    TicketDraftResponse,
+    TicketEvidence,
+    TicketTitle,
     VerifyResponse,
     VideoMetadata,
     WarehouseSOP,
@@ -34,7 +35,6 @@ from video_index import get_metadata, search_index
 from sandbox.jobs import stage, verify_job
 
 Query = Annotated[str, Field(strict=True, min_length=1, max_length=500)]
-Title = Annotated[str, Field(strict=True, min_length=1, max_length=200)]
 Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=64)]
 
 
@@ -82,22 +82,6 @@ async def verify_and_redact(job_id: JobId) -> VerifyResponse:
     return await asyncio.to_thread(verify_job, job_id, db_path)
 
 
-def _find_verified_job_id(evidence_hash: Sha256) -> str | None:
-    """Return the job_id of a QA_PASSED verification whose derivative matches evidence_hash."""
-    with closing(get_connection(db_path)) as conn:
-        rows = conn.execute(
-            "SELECT job_id, result FROM verification_jobs WHERE result IS NOT NULL;"
-        ).fetchall()
-    for row in rows:
-        try:
-            parsed = json.loads(row["result"])
-        except json.JSONDecodeError:
-            continue
-        if parsed.get("qa_status") == "QA_PASSED" and parsed.get("derivative_sha256") == evidence_hash:
-            return str(row["job_id"])
-    return None
-
-
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
 def get_sop(version: SopVersion = 1) -> WarehouseSOP:
     """Read an exact version of the synthetic warehouse safety procedure."""
@@ -117,33 +101,38 @@ async def review_evidence(job_id: JobId, sop_version: SopVersion = 1) -> PolicyR
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-def propose_ticket(title: Title, severity: Identifier, evidence_hash: Sha256) -> DraftResponse:
-    """Draft a ticket when sandbox QA evidence is available."""
-    verified_job_id = _find_verified_job_id(evidence_hash)
-    if verified_job_id is None:
-        raise ValueError("Ticket drafting requires QA-verified sandbox evidence.")
-    gateway = AuthorizationGateway(db_path)
-    return gateway.propose_action(
-        job_id=verified_job_id,
-        tool_name="commit_ticket",
-        args_dict={"title": title, "severity": severity, "evidence_hash": evidence_hash},
+async def propose_ticket(
+    title: TicketTitle,
+    severity: Severity | None = None,
+    evidence_hash: Sha256 | None = None,
+    job_id: JobId | None = None,
+    sop_version: SopVersion = 1,
+) -> TicketDraftResponse:
+    """Draft a ticket from a matched policy review and return the exact arguments for human approval."""
+    return await asyncio.to_thread(
+        lambda: AuthorizationGateway(db_path).propose_ticket(
+            title, severity=severity, evidence_hash=evidence_hash, job_id=job_id, sop_version=sop_version
+        )
     )
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
-def commit_ticket(
+async def commit_ticket(
     draft_id: Identifier,
     args_hash: Sha256,
-    title: Title,
-    severity: Identifier,
+    title: TicketTitle,
+    severity: Severity,
     evidence_hash: Sha256,
+    evidence: TicketEvidence | None = None,
 ) -> CommitResponse:
     """Commit a human-approved incident ticket backed by sandbox QA evidence."""
-    gateway = AuthorizationGateway(db_path)
-    return gateway.commit_action(
-        draft_id,
-        args_hash,
-        {"title": title, "severity": severity, "evidence_hash": evidence_hash},
+    arguments = {"title": title, "severity": severity, "evidence_hash": evidence_hash}
+    if evidence is not None:
+        arguments["evidence"] = evidence.model_dump(exclude_unset=True)
+    return await asyncio.to_thread(
+        lambda: AuthorizationGateway(db_path).commit_action(
+            draft_id, args_hash, arguments, expected_tool="commit_ticket"
+        )
     )
 
 

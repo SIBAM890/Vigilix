@@ -56,6 +56,14 @@ To replace one asset's cross-run memory, run `python policy_review.py import-mem
 
 Memory supplies context for the reviewer. A glare pattern cannot lower a matched severity, and a clock offset cannot alter the reported source PTS.
 
+## Draft a ticket for approval
+
+After a `MATCHED_RULE` review, call `propose_ticket(title, job_id=..., sop_version=...)` with the reviewed job and SOP version. The gateway rechecks the derivative and observation, derives the severity, and returns a `draft_id`, `args_hash`, readable preview and structured `arguments`. The evidence includes the asset, original PTS window, SOP identity and version, hash-bound observation, audio availability and skipped cameras. The verification job ID identifies the evidence record in SQLite.
+
+Proposing creates a draft only. Identical proposals reuse the existing draft and report its current status. A client using the older title, severity and evidence-hash inputs can still draft when the hash identifies a single verified job and the severity agrees with its review. Use an explicit job ID when jobs share a derivative.
+
+Present the full arguments for human approval. For the gated `commit_ticket` call, pass `draft_id`, `args_hash`, and the fields of `arguments` at the top level, keeping `evidence` nested and preserving null observation fields. TrueForge provides the human approval prompt. The local gateway validates the submitted payload and current evidence. Previously stored ticket drafts without a policy binding require a fresh proposal and approval.
+
 ## Tests and current scope
 
 ```sh
@@ -64,4 +72,4 @@ python -m unittest -v test_phase2 test_verifier test_policy_review
 
 The suite exercises the Scout contract through an MCP client session, checks approval hints, and ensures ticket calls are blocked without QA evidence. With FFmpeg and `ffprobe` on `PATH`, it also generates a silent video to check real PTS and rejection of a corrupt input.
 
-Verifier tests use synthetic clips, a simulated detector disagreement and a mocked Daytona failure. Policy tests cover SOP thresholds, unknown observations, memory isolation and altered evidence. Ticket drafting looks up the evidence hash in completed verification records, and ticket commits use the authorization gateway. The downstream ticket timeout/retry drill belongs to a later stage.
+Verifier tests use synthetic clips, a simulated detector disagreement and a mocked Daytona failure. Policy and gateway tests cover SOP thresholds, draft deduplication, changed observations, altered evidence and approval argument checks. The downstream ticket timeout/retry drill belongs to a later stage.

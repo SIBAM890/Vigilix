@@ -126,6 +126,20 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                 );
                 """
             )
+            # Older drafts retain their original hashes and lack a policy evidence binding.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(drafts)")}
+            if "evidence_ids" not in columns:
+                conn.execute("ALTER TABLE drafts ADD COLUMN evidence_ids TEXT")
+            if "derivative_sha256" not in columns:
+                conn.execute("ALTER TABLE drafts ADD COLUMN derivative_sha256 TEXT")
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS freeze_draft_payload
+                BEFORE UPDATE OF draft_id, job_id, tool_name, canonical_args_json, args_hash,
+                                 idempotency_key, evidence_ids, derivative_sha256 ON drafts
+                BEGIN
+                    SELECT RAISE(ABORT, 'Draft payload is immutable');
+                END
+            """)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tickets (

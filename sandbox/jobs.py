@@ -50,6 +50,8 @@ def stage(query, db_path):
 def saved_result(payload):
     result = VerifyResponse.model_validate_json(payload)
     if result.qa_status == "QA_PASSED":
+        if result.sandbox_path is None or result.derivative_sha256 is None:
+            raise ValueError("Stored verification is missing its derivative path or hash.")
         path = Path(result.sandbox_path)
         if not path.is_file() or file_sha256(path) != result.derivative_sha256:
             raise ValueError("Stored derivative failed its integrity check.")

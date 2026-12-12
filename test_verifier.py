@@ -1,5 +1,6 @@
 """Verifier integration tests using generated media and private temporary storage."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 import server
 from database import init_db
+from policy_review import record_observation
 from sandbox import verify_and_redact as worker
 from sandbox.daytona_runner import backend, run_candidate
 from video_index import file_sha256, index_video
@@ -99,7 +101,36 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(handoff["assessment"], "NEEDS_INCIDENT_OBSERVATION")
             self.assertEqual(handoff["skipped_assets"], ["cam_a"])
             self.assertNotIn("sandbox_path", handoff)
+            proposal_args = {"title": "Synthetic forklift near miss", "job_id": job}
+            premature = await session.call_tool("propose_ticket", proposal_args)
+            self.assertTrue(premature.isError)
+            observation_path = self.root / "observation.json"
+            observation_path.write_text(json.dumps({"job_id": job, "derivative_sha256": result["derivative_sha256"],
+                                                    "intersecting_paths": True, "evasive_action": True}), encoding="utf-8")
+            record_observation(observation_path, self.db)
+            proposal = await session.call_tool("propose_ticket", proposal_args)
+            self.assertFalse(proposal.isError, proposal.content)
+            draft = proposal.structuredContent
+            self.assertEqual(draft["status"], "PROPOSED")
+            self.assertEqual(draft["arguments"]["severity"], "HIGH")
+            self.assertEqual(draft["arguments"]["evidence"]["skipped_assets"], ["cam_a"])
+            self.assertFalse(draft["arguments"]["evidence"]["has_audio"])
+            commit_args = {"draft_id": draft["draft_id"], "args_hash": draft["args_hash"], **draft["arguments"]}
+            evidence = commit_args["evidence"]
+            observation = {key: value for key, value in evidence["observation"].items()
+                           if key != "occupied_zone_entry"}
+            incomplete = await session.call_tool(
+                "commit_ticket", {**commit_args, "evidence": {**evidence, "observation": observation}}
+            )
+            self.assertFalse(incomplete.isError, incomplete.content)
+            self.assertEqual(incomplete.structuredContent["status"], "FAILED")
+            self.assertIn("Hash mismatch", incomplete.structuredContent["message"])
             Path(result["sandbox_path"]).write_bytes(b"changed")
+            stale = await session.call_tool("commit_ticket", commit_args)
+            self.assertFalse(stale.isError, stale.content)
+            self.assertEqual(stale.structuredContent["status"], "FAILED")
+            self.assertIn("no longer valid", stale.structuredContent["message"])
+            self.assertTrue((await session.call_tool("propose_ticket", proposal_args)).isError)
             tampered = await session.call_tool("verify_and_redact", {"job_id": job})
             self.assertTrue(tampered.isError)
             rejected = await session.call_tool("review_evidence", {"job_id": job})

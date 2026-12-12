@@ -10,6 +10,8 @@ Timestamp = Annotated[float, Field(strict=True, ge=0.0, allow_inf_nan=False)]
 Sha256 = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
 JobId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]
 SopVersion = Annotated[int, Field(strict=True, ge=1)]
+Severity = Literal["HIGH", "MEDIUM"]
+TicketTitle = Annotated[str, Field(strict=True, min_length=1, max_length=200)]
 
 
 class PolicyModel(BaseModel):
@@ -17,7 +19,7 @@ class PolicyModel(BaseModel):
 
 
 class SeverityRule(PolicyModel):
-    severity: Literal["HIGH", "MEDIUM"]
+    severity: Severity
     observed_condition: str = Field(min_length=1, max_length=240)
     requires: dict[Literal["intersecting_paths", "evasive_action", "occupied_zone_entry"], bool] = Field(
         min_length=1, max_length=3
@@ -70,7 +72,7 @@ class PolicyReview(PolicyModel):
     memory: CameraMemory
     observation: IncidentObservation | None
     assessment: Literal["NEEDS_INCIDENT_OBSERVATION", "INCONCLUSIVE", "MATCHED_RULE"]
-    severity: Literal["HIGH", "MEDIUM"] | None
+    severity: Severity | None
 
 
 class CandidateWindow(BaseModel):
@@ -158,6 +160,28 @@ class DraftResponse(BaseModel):
     args_hash: Sha256 = Field(description="SHA-256 hex digest of canonical args.")
     preview_text: str = Field(..., description="Human-readable summary of the proposed action.")
     status: Literal["PROPOSED", "EXECUTED", "REJECTED"] = Field(..., description="Current draft lifecycle status.")
+
+
+class TicketEvidence(PolicyModel):
+    asset_id: AssetId
+    start_s: Timestamp
+    end_s: Timestamp
+    sop_id: Literal["warehouse_safety"]
+    sop_version: SopVersion
+    observation: IncidentObservation
+    has_audio: bool
+    skipped_assets: list[AssetId] = Field(max_length=3)
+
+
+class TicketArguments(PolicyModel):
+    title: TicketTitle
+    severity: Severity
+    evidence_hash: Sha256
+    evidence: TicketEvidence
+
+
+class TicketDraftResponse(DraftResponse):
+    arguments: TicketArguments
 
 
 class CommitResponse(BaseModel):
