@@ -46,6 +46,17 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
+    def test_policy_rejects_each_evidence_minimum(self):
+        for end_pts, frames in [(22.1, 120), (24.2, 99)]:
+            with self.subTest(end_pts=end_pts, frames=frames):
+                with closing(get_connection(self.db)) as conn:
+                    conn.execute(
+                        "UPDATE verification_jobs SET result=json_set(result, '$.end_pts', ?, '$.frames_checked', ?)",
+                        (end_pts, frames),
+                    )
+                with self.assertRaisesRegex(ValueError, "at least 10 seconds and 100 checked frames"):
+                    review_job(self.job, 1, self.db)
+
     def test_sop_thresholds_and_advisory_memory(self):
         memory = {"asset_id": "cam_03", "aliases": ["Dock"], "verified_clock_offset_ms": -850,
                   "false_positive_patterns": ["AFTERNOON_GLARE"],
@@ -209,6 +220,9 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.status, "TIMEOUT")
         self.assertIsNone(first.ticket_id)
         self.assertEqual(file_sha256(self.clip), self.digest)
+        pending = incident_report(self.job, 1, self.db, draft.draft_id)
+        self.assertIn("RESPONSE_TIMED_OUT", pending)
+        self.assertNotIn("RESPONSE_RECOVERED_ON_RETRY", pending)
         with ThreadPoolExecutor(max_workers=2) as pool:
             replays = list(pool.map(lambda _: AuthorizationGateway(self.db).commit_action(*args), range(2)))
         self.assertEqual(replays[0], replays[1])
@@ -218,7 +232,7 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM tickets").fetchone()[0], 1)
         brief = incident_report(self.job, 1, self.db, draft.draft_id)
         for value in ("MATCHED_RULE (HIGH)", "cam_03", "12.200000", "warehouse_safety v1", str(self.clip),
-                      self.digest, "APPROVED", "RESPONSE_TIMED_OUT", replays[0].ticket_id, draft.args_hash):
+                      self.digest, "APPROVED", "RESPONSE_RECOVERED_ON_RETRY", replays[0].ticket_id, draft.args_hash):
             self.assertIn(value, brief)
         self.assertLessEqual(len(brief.splitlines()), 8)
 

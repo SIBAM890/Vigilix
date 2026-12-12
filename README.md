@@ -84,11 +84,11 @@ Compare the printed canonical payload against the proposal. Type `APPROVED` or `
 
 After recording approval, call `commit_ticket` through the TrueForge approval card with `draft_id`, `args_hash`, and all top-level fields from `arguments`. Keep `evidence` nested and preserve null fields. The gateway revalidates the proposal and evidence before creating a mock ticket. A mismatched or unsupported legacy draft requires a new reviewed proposal.
 
-Set `VIGILIX_MOCK_TICKET_TIMEOUT=1` in the server environment to simulate losing the first response after the adapter writes the ticket. On `TIMEOUT`, retry the same approved draft. The gateway returns `ALREADY_EXECUTED` with the original ticket ID, without restaging evidence.
+Set `VIGILIX_MOCK_TICKET_TIMEOUT=1` in the server environment to simulate losing the first response after the adapter writes the ticket. On `TIMEOUT`, retry the same approved draft. The gateway returns `ALREADY_EXECUTED` with the original ticket ID, without restaging evidence. The incident brief records when a retry recovers the timed-out response.
 
 ## Read the incident brief
 
-Call `get_incident_report(job_id, sop_version=1)` to render the verdict, asset, source PTS, redacted path and hash, SOP, limitations, approval and ticket status, and audit references. Supply the optional `draft_id` to report a specific proposal. Inconclusive runs include their available contact-sheet and fallback details.
+Call `get_incident_report(job_id, sop_version=1)` to render the verdict, asset, source PTS, redacted path and hash, SOP, limitations, approval and ticket status, and audit references. Supply the optional `draft_id` to report a specific proposal. When an approved draft exists, the default brief uses its recorded verdict and evidence details. Inconclusive runs include the reason and any available contact sheet.
 
 ## Tests
 

@@ -86,13 +86,25 @@ def verify(request):
             flagged.append(index)
 
     status = "QA_PASSED"
+    reasons = []
     if flagged:
         status = "BLOCKED_REDACTION"
-    elif (request["score"] < 0.75 or end - start < 10 or len(paths) < 100
-          or abs(len(paths) / 10 - (end - start)) > 0.101):
-        status = "INCONCLUSIVE"
+        reasons.append("Redaction QA flagged residual face detections or insufficient blur")
+    else:
+        if request["score"] < 0.75:
+            reasons.append(f"Retrieval score {request['score']:.6g} is below 0.75")
+        if end - start < 10:
+            reasons.append("Source window is shorter than 10 seconds")
+        if len(paths) < 100:
+            reasons.append(f"Only {len(paths)} frames were checked (minimum 100)")
+        if abs(len(paths) / 10 - (end - start)) > 0.101:
+            reasons.append("Decoded duration differs from the source PTS window by more than 0.101 seconds")
+        if reasons:
+            status = "INCONCLUSIVE"
     result = dict(decode_status="VALID", qa_status=status, source_pts=start, end_pts=end,
                   frames_checked=len(paths), face_regions=sum(map(len, regions)), has_audio=has_audio)
+    if reasons:
+        result["error_message"] = "; ".join(reasons)
     if status == "QA_PASSED":
         media("ffmpeg", "-nostdin", "-v", "error", "-skip_frame", "nokey", "-i", "review.mkv",
               "-frames:v", "1", "keyframe.png")

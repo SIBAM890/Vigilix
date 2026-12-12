@@ -192,9 +192,14 @@ class AuthorizationGateway:
                 if approval is None or approval["decision"] != "APPROVED":
                     return CommitResponse(status="FAILED", message="A recorded human approval is required.")
 
-                existing = conn.execute("SELECT ticket_id FROM tickets WHERE idempotency_key=?",
+                existing = conn.execute("SELECT ticket_id, status FROM tickets WHERE idempotency_key=?",
                                         (draft["idempotency_key"],)).fetchone()
                 if existing:
+                    if existing["status"] == "RESPONSE_TIMED_OUT":
+                        conn.execute(
+                            "UPDATE tickets SET status='RESPONSE_RECOVERED_ON_RETRY' WHERE ticket_id=?",
+                            (existing["ticket_id"],),
+                        )
                     return CommitResponse(status="ALREADY_EXECUTED", ticket_id=existing["ticket_id"],
                                           message="The approved draft already created this ticket.")
                 if draft["status"] != "PROPOSED":

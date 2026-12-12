@@ -12,9 +12,9 @@ from contextlib import closing
 from pathlib import Path
 
 from database import DEFAULT_DB_PATH, get_connection, init_db, transaction
-from sandbox.jobs import saved_result
+from sandbox.jobs import AUDIO_UNAVAILABLE_WARNING, saved_result
 from video_index import file_sha256
-from schemas import CameraMemory, FrameInterpretation, IncidentObservation, PolicyReview, VerifyResponse, WarehouseSOP
+from schemas import CameraMemory, FrameInterpretation, IncidentObservation, PolicyReview, TicketArguments, VerifyResponse, WarehouseSOP
 
 
 def read_sop(version: int, db_path: Path) -> WarehouseSOP:
@@ -60,9 +60,11 @@ def verified_evidence(job_id: str, db_path: Path) -> VerifyResponse:
 def validate_verification_record(result: VerifyResponse, job_id: str) -> None:
     if (result.job_id != job_id or result.qa_status != "QA_PASSED" or result.decode_status != "VALID"
             or result.asset_id is None or result.source_pts is None or result.end_pts is None
-            or result.end_pts <= result.source_pts or not result.sandbox_path
-            or not result.derivative_sha256 or result.has_audio is None or result.frames_checked < 1):
+            or not result.sandbox_path
+            or not result.derivative_sha256 or result.has_audio is None):
         raise ValueError("Stored verification result is inconsistent with the job.")
+    if result.end_pts - result.source_pts < 10 or result.frames_checked < 100:
+        raise ValueError("QA evidence requires at least 10 seconds and 100 checked frames.")
 
 
 def record_observation(path: Path, db_path: Path) -> None:
@@ -166,7 +168,7 @@ def incident_report(job_id: str, version: int, db_path: Path, draft_id: str | No
         if job is None:
             raise ValueError("Unknown verification job.")
         draft = conn.execute("""
-            SELECT d.draft_id, d.status, d.args_hash,
+            SELECT d.draft_id, d.status, d.args_hash, d.canonical_args_json,
                    a.decision, a.decided_at, t.ticket_id, t.status AS ticket_status
             FROM drafts d LEFT JOIN draft_approvals a
               ON a.draft_id=d.draft_id AND a.args_hash=d.args_hash
@@ -174,18 +176,37 @@ def incident_report(job_id: str, version: int, db_path: Path, draft_id: str | No
             WHERE d.job_id=? AND d.tool_name='commit_ticket' AND (? IS NULL OR d.draft_id=?)
               AND CASE WHEN json_valid(d.canonical_args_json)
                   THEN json_extract(d.canonical_args_json, '$.evidence.sop_version')=? END
-            ORDER BY d.rowid DESC LIMIT 1
+            ORDER BY (a.decision IS 'APPROVED') DESC, d.rowid DESC LIMIT 1
         """, (job_id, draft_id, draft_id, version)).fetchone()
     if draft_id and draft is None:
         raise ValueError("Draft does not belong to the requested job and SOP version.")
 
-    result = VerifyResponse.model_validate_json(job["result"]) if job["result"] else None
+    snapshot = (TicketArguments.model_validate_json(draft["canonical_args_json"])
+                if draft and draft["decision"] == "APPROVED" else None)
+    result = VerifyResponse.model_validate_json(job["result"]) if job["result"] and not snapshot else None
     verdict = result.qa_status if result else "VERIFICATION_PENDING"
     evidence = "Unavailable"
     pts = "Unavailable"
     assets = "Unavailable"
     limitations = []
-    if result:
+    if snapshot:
+        assets = snapshot.evidence.asset_id
+        pts = f"{snapshot.evidence.start_s:.6f} to {snapshot.evidence.end_s:.6f} s"
+        verdict = f"MATCHED_RULE ({snapshot.severity})"
+        evidence = f"SHA-256 {snapshot.evidence_hash} (approved snapshot)"
+        try:
+            checked = saved_result(job["result"]) if job["result"] else None
+            if not checked or checked.derivative_sha256 != snapshot.evidence_hash:
+                raise ValueError("Approved derivative is unavailable.")
+            validate_verification_record(checked, job_id)
+        except (OSError, ValueError):
+            limitations.append("Approved derivative could not be revalidated")
+        else:
+            evidence = f"{checked.sandbox_path} | {evidence}"
+            limitations.append("Face QA can miss faces; the derivative is silent")
+        if snapshot.evidence.skipped_assets:
+            limitations.append(f"Skipped cameras {', '.join(snapshot.evidence.skipped_assets)}")
+    elif result:
         assets = result.asset_id or "Unavailable"
         if result.source_pts is not None and result.end_pts is not None:
             pts = f"{result.source_pts:.6f} to {result.end_pts:.6f} s"
@@ -199,10 +220,21 @@ def incident_report(job_id: str, version: int, db_path: Path, draft_id: str | No
                 verdict = review.assessment + (f" ({review.severity})" if review.severity else "")
                 evidence = f"{result.sandbox_path} | SHA-256 {review.derivative_sha256}"
                 limitations.append("Face QA can miss faces; the derivative is silent")
+                if review.assessment == "INCONCLUSIVE":
+                    limitations.append("Recorded observation matches no rule in the selected SOP")
+                elif review.assessment == "NEEDS_INCIDENT_OBSERVATION":
+                    limitations.append("No operator observation is recorded")
+
+    audio = snapshot.evidence.has_audio if snapshot else result.has_audio if result else None
+    if audio is False:
+        limitations.append(AUDIO_UNAVAILABLE_WARNING)
+    if result and not snapshot:
+        if result.error_message:
+            limitations.append(result.error_message)
+        elif result.qa_status == "INCONCLUSIVE":
+            limitations.append("This verification record did not store the exact reason")
         if result.contact_sheet and result.qa_status in ("INCONCLUSIVE", "BLOCKED_REDACTION"):
             limitations.append(f"Manual inspection via {result.contact_sheet}")
-        if result.has_audio is False:
-            limitations.append("Source audio unavailable")
         if result.skipped_assets:
             failures = ", ".join(f"{asset} ({result.source_failures.get(asset, 'SKIPPED')})"
                                  for asset in result.skipped_assets)

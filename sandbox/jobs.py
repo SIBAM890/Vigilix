@@ -14,6 +14,9 @@ from video_index import file_sha256, probe, search_index
 from sandbox.daytona_runner import backend, run_candidate
 
 
+AUDIO_UNAVAILABLE_WARNING = "Audio unavailable \u2014 visual-only verification used"
+
+
 def stage_window(source, staged, start, end):
     """Write only the selected video frames, retaining their original presentation times."""
     command = [
@@ -117,7 +120,7 @@ def verify_job(job_id, db_path):
                 if result.decode_status != "CORRUPT":
                     result.asset_id = asset
                     if result.has_audio is False:
-                        result.warnings.append("Audio unavailable — visual-only verification used")
+                        result.warnings.append(AUDIO_UNAVAILABLE_WARNING)
                     break
             failures[asset] = failure or "DECODE_FAILED"
         else:

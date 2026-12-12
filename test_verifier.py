@@ -145,6 +145,9 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
         job = await server.stage_clip_to_sandbox("loading forklift")
         result = await server.verify_and_redact(job.job_id)
         self.assertEqual(result.qa_status, "INCONCLUSIVE")
+        brief = await server.get_incident_report(job.job_id)
+        self.assertIn("Retrieval score 0.5 is below 0.75", brief)
+        self.assertIn("Audio unavailable \u2014 visual-only verification used", brief)
         self.assertIsNone(result.derivative_sha256)
         self.assertIsNone(result.sandbox_path)
         self.assertTrue(Path(result.contact_sheet).is_file())
@@ -197,3 +200,53 @@ class VerifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manifest[0]["source_sha256"], file_sha256(source))
         result = await server.verify_and_redact(job.job_id)
         self.assertEqual((result.qa_status, result.source_pts, result.end_pts), ("QA_PASSED", 11, 31))
+
+    async def test_full_synthetic_investigation_through_approval_and_report(self):
+        async with create_connected_server_and_client_session(server.mcp) as session:
+            async def call(tool, **args):
+                response = await session.call_tool(tool, args)
+                self.assertFalse(response.isError, response.content)
+                return response.structuredContent
+
+            found = await call("search_moments", query="loading dock")
+            self.assertEqual(found["result"][0]["asset_id"], "cam_b")
+            staged = await call("stage_clip_to_sandbox", query="loading dock")
+            job_id = staged["job_id"]
+            verified = await call("verify_and_redact", job_id=job_id)
+            self.assertEqual(verified["qa_status"], "QA_PASSED")
+            pending = await call("review_evidence", job_id=job_id)
+            self.assertEqual(pending["assessment"], "NEEDS_INCIDENT_OBSERVATION")
+
+            observation = self.root / "operator.json"
+            facts = {"job_id": job_id, "derivative_sha256": verified["derivative_sha256"],
+                     "intersecting_paths": True, "evasive_action": True}
+            observation.write_text(json.dumps(facts), encoding="utf-8")
+            record_observation(observation, self.db)
+            reviewed = await call("review_evidence", job_id=job_id)
+            self.assertEqual((reviewed["assessment"], reviewed["severity"]), ("MATCHED_RULE", "HIGH"))
+            draft = await call("propose_ticket", job_id=job_id, title="Synthetic forklift near miss")
+            commit_args = {"draft_id": draft["draft_id"], "args_hash": draft["args_hash"], **draft["arguments"]}
+            self.assertEqual((await call("commit_ticket", **commit_args))["status"], "FAILED")
+            subprocess.run(
+                [sys.executable, "-B", "gateway.py", draft["draft_id"], draft["args_hash"], "--db", str(self.db)],
+                cwd=Path(__file__).resolve().parent, input="APPROVED\n", text=True,
+                capture_output=True, check=True, timeout=30,
+            )
+            committed = await call("commit_ticket", **commit_args)
+            self.assertEqual(committed["status"], "EXECUTED")
+
+            facts.update(evasive_action=False, occupied_zone_entry=True)
+            observation.write_text(json.dumps(facts), encoding="utf-8")
+            record_observation(observation, self.db)
+            current = await call("review_evidence", job_id=job_id)
+            self.assertEqual(current["severity"], "MEDIUM")
+            await call("propose_ticket", job_id=job_id, title="New unapproved proposal")
+            for report_args in ({}, {"draft_id": draft["draft_id"]}):
+                report = (await call("get_incident_report", job_id=job_id, **report_args))["result"]
+                self.assertIn("MATCHED_RULE (HIGH)", report)
+                self.assertNotIn("MEDIUM", report)
+                self.assertIn("APPROVED / EXECUTED", report)
+                self.assertIn(committed["ticket_id"], report)
+                self.assertIn(verified["derivative_sha256"], report)
+                self.assertIn("Audio unavailable \u2014 visual-only verification used", report)
+                self.assertLessEqual(len(report.splitlines()), 8)
